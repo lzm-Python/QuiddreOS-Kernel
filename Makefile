@@ -5,7 +5,8 @@ LIMINE  := boot/limine/limine
 XORRISO := xorriso
 
 CFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector \
-          -fno-stack-check -fno-lto -fno-PIC -fno-pie -mno-red-zone -fno-omit-frame-pointer \
+          -fno-stack-check -fno-ident -fno-asynchronous-unwind-tables -fno-lto -fno-PIC -fno-pie \
+          -mno-red-zone -fno-omit-frame-pointer \
           -mcmodel=kernel -mno-sse -mno-sse2 -mno-mmx -mno-80387 -mno-avx \
           -Wall -Wextra -Wno-unused-parameter -O2 -g -I. -Ikernel
 
