@@ -1,0 +1,131 @@
+#include "k.h"
+#include "io.h"
+
+struct idt_entry {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t ist;
+    uint8_t type_attr;
+    uint16_t offset_mid;
+    uint32_t offset_high;
+    uint32_t zero;
+} __attribute__((packed));
+
+struct idt_ptr {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
+static struct idt_entry g_idt[256];
+static struct idt_ptr g_idtr;
+static void (*g_hooks[16])(struct regs *);
+
+extern void idt_load(void *idtr);
+extern void isr0(void);  extern void isr1(void);  extern void isr2(void);  extern void isr3(void);
+extern void isr4(void);  extern void isr5(void);  extern void isr6(void);  extern void isr7(void);
+extern void isr8(void);  extern void isr9(void);  extern void isr10(void); extern void isr11(void);
+extern void isr12(void); extern void isr13(void); extern void isr14(void); extern void isr15(void);
+extern void isr16(void); extern void isr17(void); extern void isr18(void); extern void isr19(void);
+extern void isr20(void); extern void isr21(void); extern void isr22(void); extern void isr23(void);
+extern void isr24(void); extern void isr25(void); extern void isr26(void); extern void isr27(void);
+extern void isr28(void); extern void isr29(void); extern void isr30(void); extern void isr31(void);
+extern void isr32(void); extern void isr33(void); extern void isr34(void); extern void isr35(void);
+extern void isr36(void); extern void isr37(void); extern void isr38(void); extern void isr39(void);
+extern void isr40(void); extern void isr41(void); extern void isr42(void); extern void isr43(void);
+extern void isr44(void); extern void isr45(void); extern void isr46(void); extern void isr47(void);
+
+static void *const g_stubs[48] = {
+    (void *)isr0,  (void *)isr1,  (void *)isr2,  (void *)isr3,
+    (void *)isr4,  (void *)isr5,  (void *)isr6,  (void *)isr7,
+    (void *)isr8,  (void *)isr9,  (void *)isr10, (void *)isr11,
+    (void *)isr12, (void *)isr13, (void *)isr14, (void *)isr15,
+    (void *)isr16, (void *)isr17, (void *)isr18, (void *)isr19,
+    (void *)isr20, (void *)isr21, (void *)isr22, (void *)isr23,
+    (void *)isr24, (void *)isr25, (void *)isr26, (void *)isr27,
+    (void *)isr28, (void *)isr29, (void *)isr30, (void *)isr31,
+    (void *)isr32, (void *)isr33, (void *)isr34, (void *)isr35,
+    (void *)isr36, (void *)isr37, (void *)isr38, (void *)isr39,
+    (void *)isr40, (void *)isr41, (void *)isr42, (void *)isr43,
+    (void *)isr44, (void *)isr45, (void *)isr46, (void *)isr47,
+};
+
+static const char *const g_exc_name[32] = {
+    "divide error", "debug", "NMI", "breakpoint", "overflow", "bound range",
+    "invalid opcode", "device not available", "double fault", "coprocessor segment",
+    "invalid TSS", "segment not present", "stack fault", "general protection",
+    "page fault", "reserved", "x87 FP", "alignment check", "machine check",
+    "SIMD FP", "virtualization", "control protection", "reserved", "reserved",
+    "reserved", "reserved", "reserved", "reserved", "hypervisor injection",
+    "VMM communication", "security", "reserved",
+};
+
+static void set_gate(int vec, void *handler) {
+    uint64_t addr = (uint64_t)handler;
+    g_idt[vec].offset_low = (uint16_t)(addr & 0xFFFF);
+    g_idt[vec].selector = 0x08;
+    g_idt[vec].ist = 0;
+    g_idt[vec].type_attr = 0x8E;
+    g_idt[vec].offset_mid = (uint16_t)((addr >> 16) & 0xFFFF);
+    g_idt[vec].offset_high = (uint32_t)(addr >> 32);
+    g_idt[vec].zero = 0;
+}
+
+static void pic_remap(void) {
+    outb(0x20, 0x11); io_wait();
+    outb(0xA0, 0x11); io_wait();
+    outb(0x21, 0x20); io_wait();
+    outb(0xA1, 0x28); io_wait();
+    outb(0x21, 0x04); io_wait();
+    outb(0xA1, 0x02); io_wait();
+    outb(0x21, 0x01); io_wait();
+    outb(0xA1, 0x01); io_wait();
+    outb(0x21, 0xFF); /* mask everything; drivers unmask */
+    outb(0xA1, 0xFF);
+}
+
+void irq_register(int irq, void (*fn)(struct regs *)) {
+    if (irq < 0 || irq > 15) {
+        return;
+    }
+    g_hooks[irq] = fn;
+    if (irq < 8) {
+        outb(0x21, inb(0x21) & (uint8_t)~(1 << irq));
+    } else {
+        outb(0xA1, inb(0xA1) & (uint8_t)~(1 << (irq - 8)));
+        outb(0x21, inb(0x21) & (uint8_t)~(1 << 2)); /* cascade */
+    }
+}
+
+void isr_dispatch(struct regs *r) {
+    uint64_t vec = r->vector;
+    if (vec < 32) {
+        kprintf("\n*** EXCEPTION %u: %s ***\n", (unsigned)vec, g_exc_name[vec]);
+        if (vec == 14) {
+            kprintf("cr2 = %p\n", (void *)read_cr2());
+        }
+        panic_regs("unhandled CPU exception", r);
+    }
+    if (vec >= 32 && vec < 48) {
+        int irq = (int)(vec - 32);
+        if (g_hooks[irq]) {
+            g_hooks[irq](r);
+        }
+        if (irq >= 8) {
+            outb(0xA0, 0x20);
+        }
+        outb(0x20, 0x20);
+    }
+}
+
+void idt_init(void) {
+    for (int i = 0; i < 256; i++) {
+        set_gate(i, g_stubs[0]);
+    }
+    for (int i = 0; i < 48; i++) {
+        set_gate(i, g_stubs[i]);
+    }
+    g_idtr.limit = sizeof(g_idt) - 1;
+    g_idtr.base = (uint64_t)&g_idt[0];
+    pic_remap();
+    idt_load(&g_idtr);
+}
