@@ -124,6 +124,16 @@ void fb_write(const char *s) {
     }
 }
 
+/* physical range the framebuffer driver writes into, for the vmm to map */
+int fb_phys_range(uint64_t *start, uint64_t *len) {
+    if (g_fb == NULL || start == NULL || len == NULL) {
+        return 0;
+    }
+    *start = (uint64_t)g_fb->address;
+    *len = (uint64_t)g_fb->pitch * g_fb->height;
+    return 1;
+}
+
 void fb_init(void) {
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
         return;
@@ -144,6 +154,7 @@ void fb_init(void) {
     g_dim = pack(0x5A, 0x6C, 0x86);
     g_accent = pack(0x5C, 0xC8, 0xFF);
     (void)g_dim;
+    (void)g_accent;
     g_ready = 1;
     fb_clear();
     /* top status band: a thin accent line, proves direct framebuffer writes */

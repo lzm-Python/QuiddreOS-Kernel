@@ -1,7 +1,22 @@
-; QK 0.1 - descriptor loading and interrupt stubs (NASM, x86_64)
+; QK 0.2 - descriptor loading, own stack, interrupt stubs (NASM, x86_64)
 bits 64
 
 section .text
+
+; our own kernel stack. the bootloader's stack lives in low memory reached
+; through HHDM, which is not where a kernel should be running.
+global kstack_bottom
+global kstack_top
+global kmain
+extern kmain_main
+
+kmain:
+    mov rsp, kstack_top
+    xor rbp, rbp
+    call kmain_main
+.hang:
+    hlt
+    jmp .hang
 
 global gdt_load
 gdt_load:
@@ -21,6 +36,23 @@ global idt_load
 idt_load:
     lidt [rdi]
     ret
+
+global tss_load
+tss_load:
+    ltr di
+    ret
+
+; run with a deliberately broken stack pointer, then raise a breakpoint.
+; the CPU cannot build an exception frame there, that faults again, and the
+; second fault becomes a double fault which the CPU re-runs on TSS.ist1.
+global dfault_trip
+dfault_trip:
+    mov rsp, rdi
+    int3
+    cli
+.hang:
+    hlt
+    jmp .hang
 
 extern isr_dispatch
 
@@ -116,5 +148,11 @@ isr_common:
     pop r15
     add rsp, 16
     iretq
+
+section .bss
+align 16
+kstack_bottom:
+    resb 32768
+kstack_top:
 
 section .note.GNU-stack noalloc noexec nowrite progbits

@@ -21,6 +21,7 @@ static volatile struct limine_executable_address_request exec_addr_request = {
 static uint8_t g_bitmap[PMM_MAX_PAGES / 8];
 static uint64_t g_pages_used;
 static uint64_t g_pages_total;
+static uint64_t g_highest;
 
 static void bit_set(uint64_t i) {
     g_bitmap[i >> 3] |= (uint8_t)(1u << (i & 7));
@@ -76,6 +77,7 @@ void pmm_init(void) {
             highest = top;
         }
     }
+    g_highest = highest;
     g_pages_total = highest / PAGE_SIZE;
     if (g_pages_total > PMM_MAX_PAGES) {
         g_pages_total = PMM_MAX_PAGES;
@@ -130,4 +132,18 @@ uint64_t pmm_free_pages(void) {
 
 uint64_t pmm_total_pages(void) {
     return g_pages_total;
+}
+
+uint64_t pmm_highest_usable(void) {
+    return g_highest;
+}
+
+int pmm_kernel_phys(uint64_t *phys, uint64_t *virt) {
+    struct limine_executable_address_response *ea = exec_addr_request.response;
+    if (ea == NULL || phys == NULL || virt == NULL) {
+        return 0;
+    }
+    *phys = ea->physical_base;
+    *virt = ea->virtual_base;
+    return 1;
 }
