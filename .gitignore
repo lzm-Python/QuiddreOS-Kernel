@@ -1,0 +1,15 @@
+# build products
+kernel/*.o
+qk.elf
+qk.iso
+build/
+
+# fetched from upstream, see tools/fetch-limine.sh
+boot/limine/limine
+boot/limine/*.bin
+boot/limine/*.sys
+boot/limine/BOOTX64.EFI
+limine.h
+
+# generated at build time
+kernel/font8x16.h
