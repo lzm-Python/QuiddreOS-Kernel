@@ -2,28 +2,34 @@
 
 Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，只借鉴其分层思路。
 
-当前版本：**QK 0.1 "Origin"** — 可引导的最小内核骨架。
+当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST，不再借用引导器的地址空间和栈。
 
-## 0.1 已具备
+## 0.2 已具备
 
 - Limine 引导（BIOS + UEFI 双栈），直接进入 64 位长模式
 - 自建 GDT / IDT，异常向量 0-31 全部接管，CPU 异常落到 panic 并打印完整寄存器
 - 8259A PIC 重映射，PIT 1000 Hz 时基，PS/2 键盘中断
 - 串口 COM1 输出（115200 8N1）与帧缓冲文字终端（8x16 位图字体，深色主题）
 - 物理页位图分配器，按 Limine 内存映射初始化，自动保留低 1 MiB 与内核自身
-- 内置极简 shell：`help` / `info` / `clear` / `halt` / `fault`
+- 自建四级页表：HHDM 用 1 GiB 巨页，内核映像 4 KiB 页，切换 CR3 后恒等映射消失（5 页表项，20 KiB）
+- 自有内核栈（32 KiB），入口即切换，不再跑在引导器留下的栈上
+- TSS 与 IST：双重错误走 IST1（16 KiB）、NMI 走 IST2（8 KiB），崩溃不再三重故障复位
+- ring3 代码/数据段已就位但不入（下一批接进程）
+- 内置极简 shell：`help` / `info` / `vmm` / `probe` / `ist` / `clear` / `halt` / `fault`
 
 ## 构建
 
-依赖：clang、ld.lld、nasm、xorriso、qemu-system-x86_64、python3-pil、fonts-dejavu-core
+依赖：clang、ld.lld、nasm、xorriso、qemu-system-x86_64（Debian/Ubuntu 一条命令装齐）
 
 ```
-sudo apt-get install -y clang lld nasm xorriso qemu-system-x86 mtools dosfstools python3-pil fonts-dejavu-core
+sudo apt-get install -y clang lld nasm xorriso qemu-system-x86 mtools dosfstools
+make          # 生成 qk.elf
 sh tools/fetch-limine.sh   # 首次拉取 Limine 引导器与头文件
-make                        # 生成 qk.elf
-make iso                    # 生成 qk.iso（BIOS+UEFI 可引导）
-make run                    # QEMU 无界面启动，串口直接打到终端
-make run-gui                # QEMU 带窗口启动，可看帧缓冲
+make iso      # 生成 qk.iso（BIOS+UEFI 可引导）
+make run      # QEMU 无界面启动，串口直接打到终端
+python3 tools/smoke02.py vmm   # 自动验：页表接管 + 恒等映射消失
+python3 tools/smoke02.py ist   # 自动验：双重错误被 IST 接住
+make run-gui  # QEMU 带窗口启动，可看帧缓冲
 ```
 
 冒烟测试（自动启动、截屏、模拟按键、抓串口日志）：
@@ -37,24 +43,22 @@ python3 tools/smoke.py
 ## 目录
 
 ```
-boot/limine/       引导器二进制与安装工具（fetch-limine.sh 拉取，不入库）
-boot/limine.conf   引导菜单（单入口，超时 0 秒）
-kernel/main.c      入口、启动顺序、内置 shell
-kernel/k.h         内核公共声明
-kernel/io.h        端口与指令封装
-kernel/gdt.c       全局描述符表
-kernel/idt.c       IDT、PIC 重映射、IRQ 分发
-kernel/isr.asm     中断桩（含错误码变体）与描述符加载
-kernel/pmm.c       物理页位图分配器
-kernel/fb.c        帧缓冲文字终端
-kernel/format.c    kprintf（串口与屏幕双写）
-kernel/serial.c    COM1
-kernel/timer.c     PIT
-kernel/keyboard.c  PS/2 键盘
-tools/genfont.py   从 TTF 生成 8x16 位图字体头
-tools/smoke.py     QEMU 冒烟测试
-tools/fetch-limine.sh 拉取并编译 Limine
-docs/QK-0.1-设计.md 设计说明
+boot/limine/     引导器二进制与安装工具源码
+boot/limine.conf 引导菜单（单入口，超时 0 秒）
+kernel/main.c    入口、启动顺序、内置 shell
+kernel/gdt.c     全局描述符表与 TSS/IST
+kernel/idt.c     IDT、PIC 重映射、IRQ 分发、双重错误兜底
+kernel/isr.asm   中断桩（含错误码变体）、描述符加载、自有内核栈、入口切换
+kernel/pmm.c     物理页位图分配器
+kernel/vmm.c     自建四级页表（HHDM + 内核映像）
+kernel/fb.c      帧缓冲文字终端
+kernel/format.c  kprintf（串口与屏幕双写）
+kernel/serial.c  COM1
+kernel/timer.c   PIT
+kernel/keyboard.c PS/2 键盘
+tools/genfont.py 从 TTF 生成 8x16 位图字体头
+tools/smoke.py   QEMU 冒烟测试（0.1）
+tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 ```
 
 字体由 `tools/genfont.py` 在构建时生成（`kernel/font8x16.h`），不随仓库携带第三方字体二进制。

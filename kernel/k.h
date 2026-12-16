@@ -5,8 +5,8 @@
 #include <stddef.h>
 #include <stdarg.h>
 
-#define QK_VERSION "0.1"
-#define QK_CODENAME "Origin"
+#define QK_VERSION "0.2"
+#define QK_CODENAME "Basis"
 
 /* serial.c */
 void serial_init(void);
@@ -19,6 +19,7 @@ void fb_putc(char c);
 void fb_write(const char *s);
 void fb_clear(void);
 int fb_ready(void);
+int fb_phys_range(uint64_t *start, uint64_t *len);
 
 /* format.c */
 void kputc(char c);
@@ -28,6 +29,9 @@ void kvprintf(const char *fmt, va_list ap);
 
 /* gdt.c */
 void gdt_init(void);
+uint64_t gdt_tss_base(void);
+uint64_t gdt_rsp0(void);
+uint64_t gdt_ist1(void);
 
 /* idt.c */
 struct regs {
@@ -41,12 +45,36 @@ void idt_init(void);
 void isr_dispatch(struct regs *r);
 void irq_register(int irq, void (*fn)(struct regs *));
 
+/* isr.asm */
+extern void tss_load(uint16_t sel);
+extern void dfault_trip(uint64_t bad_rsp) __attribute__((noreturn));
+
 /* pmm.c */
 void pmm_init(void);
 uint64_t pmm_alloc_page(void);
 void pmm_free_page(uint64_t phys);
 uint64_t pmm_free_pages(void);
 uint64_t pmm_total_pages(void);
+uint64_t pmm_highest_usable(void);
+int pmm_kernel_phys(uint64_t *phys, uint64_t *virt);
+
+/* vmm.c */
+void vmm_init(void);
+uint64_t vmm_pml4(void);
+uint64_t vmm_tables(void);
+uint64_t vmm_limit(void);
+uint64_t vmm_kvirt(void);
+uint64_t vmm_kphys(void);
+uint64_t vmm_klen(void);
+int vmm_mapped(uint64_t virt);
+
+/* isr.asm stack */
+extern char kstack_top[];
+extern char kstack_bottom[];
+
+/* main.c */
+void kmain_main(void) __attribute__((noreturn));
+uint64_t hhdm_offset(void);
 
 /* timer.c */
 void timer_init(void);
