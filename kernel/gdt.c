@@ -1,6 +1,16 @@
 #include "k.h"
 #include "io.h"
 
+/*
+ * GDT layout (0.2):
+ *   0x00 null
+ *   0x08 ring0 code
+ *   0x10 ring0 data
+ *   0x18 TSS (16 bytes, occupies slots 3 and 4)
+ *   0x20 ring3 code   -> selector 0x23 with RPL 3
+ *   0x28 ring3 data   -> selector 0x2B with RPL 3
+ */
+
 struct gdt_entry {
     uint16_t limit_low;
     uint16_t base_low;
@@ -15,10 +25,35 @@ struct gdt_ptr {
     uint64_t base;
 } __attribute__((packed));
 
-static struct gdt_entry g_gdt[3];
+struct tss {
+    uint32_t reserved0;
+    uint64_t rsp0;
+    uint64_t rsp1;
+    uint64_t rsp2;
+    uint64_t reserved1;
+    uint64_t ist1;
+    uint64_t ist2;
+    uint64_t ist3;
+    uint64_t ist4;
+    uint64_t ist5;
+    uint64_t ist6;
+    uint64_t ist7;
+    uint64_t reserved2;
+    uint16_t reserved3;
+    uint16_t iomap_base;
+} __attribute__((packed));
+
+static struct gdt_entry g_gdt[7];
 static struct gdt_ptr g_gdtr;
+static struct tss g_tss;
+
+/* interrupt stacks: do not use the stack you are trying to save */
+static uint8_t g_stack_df[16384] __attribute__((aligned(16)));
+static uint8_t g_stack_nmi[8192] __attribute__((aligned(16)));
+
 
 extern void gdt_load(void *gdtr);
+extern void tss_load(uint16_t sel);
 
 static void set_entry(int i, uint8_t access, uint8_t gran) {
     g_gdt[i].limit_low = 0xFFFF;
@@ -29,11 +64,50 @@ static void set_entry(int i, uint8_t access, uint8_t gran) {
     g_gdt[i].base_high = 0;
 }
 
+static void set_tss_entry(int i, uint64_t base, uint32_t limit) {
+    g_gdt[i].limit_low = (uint16_t)(limit & 0xFFFF);
+    g_gdt[i].base_low = (uint16_t)(base & 0xFFFF);
+    g_gdt[i].base_mid = (uint8_t)((base >> 16) & 0xFF);
+    g_gdt[i].access = 0x89; /* present, type 9: available 64-bit TSS */
+    g_gdt[i].granularity = (uint8_t)((limit >> 16) & 0x0F);
+    g_gdt[i].base_high = (uint8_t)((base >> 24) & 0xFF);
+
+    uint64_t hi = base >> 32;
+    struct gdt_entry *h = &g_gdt[i + 1];
+    h->limit_low = (uint16_t)(hi & 0xFFFF);
+    h->base_low = (uint16_t)((hi >> 16) & 0xFFFF);
+    h->base_mid = (uint8_t)((hi >> 32) & 0xFF);
+    h->access = 0;
+    h->granularity = 0;
+    h->base_high = (uint8_t)((hi >> 40) & 0xFF);
+}
+
 void gdt_init(void) {
     set_entry(0, 0x00, 0x00); /* null */
-    set_entry(1, 0x9A, 0xAF); /* ring0 code, 64-bit, 4K granularity */
+    set_entry(1, 0x9A, 0xAF); /* ring0 code, 64-bit */
     set_entry(2, 0x92, 0xCF); /* ring0 data */
+    set_entry(5, 0xFA, 0xAF); /* ring3 code */
+    set_entry(6, 0xF2, 0xCF); /* ring3 data */
+
+    for (unsigned i = 0; i < sizeof(g_tss); i++) {
+        ((uint8_t *)&g_tss)[i] = 0;
+    }
+    uint64_t df_top = (uint64_t)g_stack_df + sizeof(g_stack_df);
+    uint64_t nmi_top = (uint64_t)g_stack_nmi + sizeof(g_stack_nmi);
+    uint64_t ktop = (uint64_t)kstack_top;
+    g_tss.rsp0 = ktop;
+    g_tss.ist1 = df_top;
+    g_tss.ist2 = nmi_top;
+    g_tss.iomap_base = sizeof(g_tss); /* no IO bitmap: everything in ring3 faults */
+
+    set_tss_entry(3, (uint64_t)&g_tss, sizeof(g_tss) - 1);
+
     g_gdtr.limit = sizeof(g_gdt) - 1;
     g_gdtr.base = (uint64_t)&g_gdt[0];
     gdt_load(&g_gdtr);
+    tss_load(0x18);
 }
+
+uint64_t gdt_tss_base(void)   { return (uint64_t)&g_tss; }
+uint64_t gdt_rsp0(void)       { return g_tss.rsp0; }
+uint64_t gdt_ist1(void)       { return g_tss.ist1; }

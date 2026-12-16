@@ -59,11 +59,12 @@ static const char *const g_exc_name[32] = {
     "VMM communication", "security", "reserved",
 };
 
-static void set_gate(int vec, void *handler) {
+/* ist: 0 = keep current stack, N = TSS.istN */
+static void set_gate(int vec, void *handler, uint8_t ist) {
     uint64_t addr = (uint64_t)handler;
     g_idt[vec].offset_low = (uint16_t)(addr & 0xFFFF);
     g_idt[vec].selector = 0x08;
-    g_idt[vec].ist = 0;
+    g_idt[vec].ist = ist;
     g_idt[vec].type_attr = 0x8E;
     g_idt[vec].offset_mid = (uint16_t)((addr >> 16) & 0xFFFF);
     g_idt[vec].offset_high = (uint32_t)(addr >> 32);
@@ -96,9 +97,27 @@ void irq_register(int irq, void (*fn)(struct regs *)) {
     }
 }
 
+/* without IST a fault inside a fault handler triple-faults and reboots the box.
+ * with IST1 the CPU always has a sane stack, so we can actually talk about it. */
+static void double_fault(struct regs *r) {
+    kprintf("\n*** EXCEPTION 8: double fault (caught on IST stack) ***\n");
+    kprintf("this would have been a triple fault and a silent reboot\n");
+    kprintf("err  = %p\n", (void *)r->err);
+    kprintf("rip  = %p  cs = %p  rflags = %p\n", (void *)r->rip, (void *)r->cs, (void *)r->rflags);
+    kprintf("rsp  = %p  ss = %p  cr2 = %p\n", (void *)r->rsp, (void *)r->ss, (void *)read_cr2());
+    kprintf("machine halted, press nothing: fix the handler and reboot\n");
+    cpu_cli();
+    for (;;) {
+        cpu_halt();
+    }
+}
+
 void isr_dispatch(struct regs *r) {
     uint64_t vec = r->vector;
     if (vec < 32) {
+        if (vec == 8) {
+            double_fault(r);
+        }
         kprintf("\n*** EXCEPTION %u: %s ***\n", (unsigned)vec, g_exc_name[vec]);
         if (vec == 14) {
             kprintf("cr2 = %p\n", (void *)read_cr2());
@@ -119,11 +138,14 @@ void isr_dispatch(struct regs *r) {
 
 void idt_init(void) {
     for (int i = 0; i < 256; i++) {
-        set_gate(i, g_stubs[0]);
+        set_gate(i, g_stubs[0], 0);
     }
     for (int i = 0; i < 48; i++) {
-        set_gate(i, g_stubs[i]);
+        set_gate(i, g_stubs[i], 0);
     }
+    set_gate(2, g_stubs[2], 2);  /* NMI on IST2 */
+    set_gate(8, g_stubs[8], 1);  /* double fault on IST1 */
+    set_gate(18, g_stubs[18], 1); /* machine check shares the DF stack */
     g_idtr.limit = sizeof(g_idt) - 1;
     g_idtr.base = (uint64_t)&g_idt[0];
     pic_remap();
