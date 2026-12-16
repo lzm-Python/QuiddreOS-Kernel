@@ -11,26 +11,51 @@ static volatile struct limine_hhdm_request hhdm_request = {
 
 static char g_line[128];
 static int g_len;
-static int g_echo;
 
 static int str_eq(const char *a, const char *b);
+
+uint64_t hhdm_offset(void) {
+    return hhdm_request.response ? hhdm_request.response->offset : 0;
+}
 
 static void banner(void) {
     kprintf("\n");
     kprintf("==============================================\n");
     kprintf("  Quiddre Kernel " QK_VERSION " (" QK_CODENAME ")\n");
-    kprintf("  microkernel bring-up image\n");
+    kprintf("  own page tables, own TSS, no linux inside\n");
     kprintf("==============================================\n\n");
 }
 
 static void cmd_info(void) {
     kprintf("kernel      : QK " QK_VERSION " " QK_CODENAME "\n");
-    kprintf("arch        : x86_64, long mode\n");
-    kprintf("hhdm offset : %p\n", (void *)(hhdm_request.response ? hhdm_request.response->offset : 0));
+    kprintf("arch        : x86_64, long mode, ring0 only for now\n");
+    kprintf("hhdm offset : %p\n", (void *)hhdm_offset());
+    kprintf("cr3         : %p (ours, not the bootloader's)\n", (void *)read_cr3());
+    kprintf("hhdm covers : %lu MiB at %p\n",
+            vmm_limit() / 1024 / 1024, (void *)hhdm_offset());
+    kprintf("kernel map  : %p -> %p, %lu KiB\n",
+            (void *)vmm_kvirt(), (void *)vmm_kphys(), vmm_klen() / 1024);
+    kprintf("pt pages    : %lu\n", vmm_tables());
     kprintf("pmm         : %lu pages total, %lu free (%lu MiB free)\n",
             pmm_total_pages(), pmm_free_pages(), pmm_free_pages() * 4096 / 1024 / 1024);
+    kprintf("tss         : %p  rsp0 %p  ist1 %p\n",
+            (void *)gdt_tss_base(), (void *)gdt_rsp0(), (void *)gdt_ist1());
     kprintf("ticks       : %lu at %lu Hz\n", timer_ticks(), 1000UL);
     kprintf("framebuffer : %d\n", fb_ready());
+}
+
+static void cmd_vmm(void) {
+    kprintf("cr3        : %p\n", (void *)read_cr3());
+    kprintf("pml4       : %p\n", (void *)vmm_pml4());
+    kprintf("hhdm base  : %p  covers %lu GiB\n",
+            (void *)hhdm_offset(), vmm_limit() / (1UL << 30));
+    kprintf("kernel     : virt %p phys %p len %lu KiB\n",
+            (void *)vmm_kvirt(), (void *)vmm_kphys(), vmm_klen() / 1024);
+    kprintf("page tables: %lu pages (%lu KiB)\n", vmm_tables(), vmm_tables() * 4);
+    kprintf("probe 0x1000 %s\n", vmm_mapped(0x1000) ? "MAPPED (bad)" : "unmapped");
+    kprintf("probe 0x100000 %s\n", vmm_mapped(0x100000) ? "MAPPED (bad)" : "unmapped");
+    kprintf("probe kernel %s\n", vmm_mapped(0xffffffff80000000ULL) ? "mapped" : "MISSING (fatal)");
+    kprintf("probe hhdm+0 %s\n", vmm_mapped(hhdm_offset()) ? "mapped" : "MISSING (fatal)");
 }
 
 static int str_eq(const char *a, const char *b) {
@@ -49,9 +74,14 @@ static void exec_line(void) {
     kprintf("\n");
     if (g_len > 0) {
         if (str_eq(g_line, "help")) {
-            kprintf("commands: help  info  clear  halt  fault\n");
+            kprintf("help  info  vmm  probe  ist  clear  fault  halt\n");
+            kprintf("  vmm    dump our page tables\n");
+            kprintf("  probe  read address 0x1000, expect page fault (identity map gone)\n");
+            kprintf("  ist    break the stack and raise #BP, expect double fault on IST\n");
         } else if (str_eq(g_line, "info")) {
             cmd_info();
+        } else if (str_eq(g_line, "vmm")) {
+            cmd_vmm();
         } else if (str_eq(g_line, "clear")) {
             fb_clear();
         } else if (str_eq(g_line, "halt")) {
@@ -61,6 +91,13 @@ static void exec_line(void) {
             kprintf("deliberate page fault in 3.. 2.. 1..\n");
             volatile uint64_t *bad = (volatile uint64_t *)0xdead0000ULL;
             (void)*bad;
+        } else if (str_eq(g_line, "probe")) {
+            kprintf("reading 0x1000 through a tree with no identity map...\n");
+            volatile uint64_t *zero = (volatile uint64_t *)0x1000ULL;
+            kprintf("value %lx  <- if you see this, the identity map still exists\n", *zero);
+        } else if (str_eq(g_line, "ist")) {
+            kprintf("breaking rsp and raising breakpoint, expecting double fault...\n");
+            dfault_trip(0xdead0000ULL);
         } else {
             kprintf("unknown command: %s (try help)\n", g_line);
         }
@@ -86,10 +123,9 @@ static void shell_poll(void) {
             }
         }
     }
-    (void)g_echo;
 }
 
-void kmain(void) {
+void kmain_main(void) {
     serial_init();
     serial_write("\n[QK] serial console up, 115200 8N1\n");
 
@@ -103,12 +139,15 @@ void kmain(void) {
     fb_init();
     banner();
 
-    kprintf("[boot] gdt\n");
-    gdt_init();
-    kprintf("[boot] idt + pic\n");
-    idt_init();
     kprintf("[boot] physical memory\n");
     pmm_init();
+    kprintf("[boot] gdt + tss\n");
+    gdt_init();
+    kprintf("[boot] idt + pic (ist wired)\n");
+    idt_init();
+    kprintf("[boot] own page tables, switching cr3\n");
+    vmm_init();
+    kprintf("[boot] page tables live, cr3=%p\n", (void *)read_cr3());
     kprintf("[boot] timer + keyboard\n");
     timer_init();
     keyboard_init();
