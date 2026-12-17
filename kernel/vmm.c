@@ -60,6 +60,17 @@ static void map_page(uint64_t *pml4, uint64_t virt, uint64_t phys, uint64_t flag
     pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | flags | PTE_P;
 }
 
+/* 用户页走的这条链路上，每一级都要带 U 位，否则 CPL3 取指就 #PF */
+static uint64_t next_level_user(uint64_t *entry) {
+    if ((*entry & PTE_P) == 0) {
+        uint64_t phys = alloc_table();
+        *entry = phys | PTE_P | PTE_W | PTE_U;
+    } else {
+        *entry |= PTE_U;
+    }
+    return *entry & PTE_ADDR;
+}
+
 void vmm_init(void) {
     g_hhdm = hhdm_offset();
 
@@ -115,6 +126,62 @@ uint64_t vmm_limit(void)  { return g_limit; }
 uint64_t vmm_kvirt(void)  { return g_kvirt; }
 uint64_t vmm_kphys(void)  { return g_kphys; }
 uint64_t vmm_klen(void)   { return g_klen; }
+
+/* 用户页：4 KiB，U|W，各级表项都带 U */
+void vmm_map_user(uint64_t virt, uint64_t phys) {
+    uint64_t *pml4 = at(g_pml4_phys);
+    uint64_t *pdpt = at(next_level_user(&pml4[(virt >> 39) & 511]));
+    uint64_t *pd   = at(next_level_user(&pdpt[(virt >> 30) & 511]));
+    uint64_t *pt   = at(next_level_user(&pd[(virt >> 21) & 511]));
+    pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U;
+    invalidate_page(virt);
+}
+
+void vmm_unmap_user(uint64_t virt) {
+    uint64_t *pml4 = at(g_pml4_phys);
+    uint64_t e = pml4[(virt >> 39) & 511];
+    if ((e & PTE_P) == 0) {
+        return;
+    }
+    uint64_t *pdpt = at(e & PTE_ADDR);
+    e = pdpt[(virt >> 30) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return;
+    }
+    uint64_t *pd = at(e & PTE_ADDR);
+    e = pd[(virt >> 21) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return;
+    }
+    uint64_t *pt = at(e & PTE_ADDR);
+    pt[(virt >> 12) & 511] = 0;
+    invalidate_page(virt);
+}
+
+/* 内核替用户读缓冲时要先把用户虚拟地址翻成物理地址，再经 HHDM 访问 */
+uint64_t vmm_user_phys(uint64_t virt) {
+    uint64_t *pml4 = at(g_pml4_phys);
+    uint64_t e = pml4[(virt >> 39) & 511];
+    if ((e & PTE_P) == 0) {
+        return 0;
+    }
+    uint64_t *pdpt = at(e & PTE_ADDR);
+    e = pdpt[(virt >> 30) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return 0;
+    }
+    uint64_t *pd = at(e & PTE_ADDR);
+    e = pd[(virt >> 21) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return 0;
+    }
+    uint64_t *pt = at(e & PTE_ADDR);
+    e = pt[(virt >> 12) & 511];
+    if ((e & PTE_P) == 0) {
+        return 0;
+    }
+    return (e & PTE_ADDR) | (virt & 0xFFF);
+}
 
 int vmm_mapped(uint64_t virt) {
     uint64_t *pml4 = at(g_pml4_phys);

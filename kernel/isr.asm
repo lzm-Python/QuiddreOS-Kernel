@@ -110,6 +110,43 @@ ISR_NOERR v
 %assign v v+1
 %endrep
 
+; 系统调用门：用户态 int 0x80 从这里进来
+ISR_NOERR 128
+
+; ---------------------------------------------
+; 进 ring3 / 回 ring0
+;   proc_enter(rip, rsp, rflags)   rdi, rsi, rdx
+; iretq 之后 CPU 在 CPL3 跑，只有 int 0x80 能回来；
+; 回来时 proc_leave 把栈换回这里保存的 sp 再 ret，
+; 等于一次手工的 longjmp，ring0 现场原封不动。
+; ---------------------------------------------
+global proc_enter
+proc_enter:
+    mov [rel g_kret_sp], rsp
+    mov ax, 0x33            ; ring3 data（GDT 第 6 项，RPL3）
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    push qword 0x33         ; ss
+    push rsi                ; rsp
+    push rdx                ; rflags
+    push qword 0x2B         ; cs（GDT 第 5 项，RPL3）
+    push rdi                ; rip
+    iretq
+
+global proc_leave
+proc_leave:
+    mov ax, 0x10            ; 回到 ring0 数据段
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov rsp, [rel g_kret_sp]
+    sti                     ; 中断门进来时 IF 被清，绕过 iretq 就必须自己开回来
+    ret
+
 isr_common:
     push r15
     push r14
@@ -154,5 +191,11 @@ align 16
 kstack_bottom:
     resb 32768
 kstack_top:
+
+section .data
+align 8
+global g_kret_sp
+g_kret_sp:
+    dq 0
 
 section .note.GNU-stack noalloc noexec nowrite progbits

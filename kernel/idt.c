@@ -33,6 +33,7 @@ extern void isr32(void); extern void isr33(void); extern void isr34(void); exter
 extern void isr36(void); extern void isr37(void); extern void isr38(void); extern void isr39(void);
 extern void isr40(void); extern void isr41(void); extern void isr42(void); extern void isr43(void);
 extern void isr44(void); extern void isr45(void); extern void isr46(void); extern void isr47(void);
+extern void isr128(void);
 
 static void *const g_stubs[48] = {
     (void *)isr0,  (void *)isr1,  (void *)isr2,  (void *)isr3,
@@ -59,16 +60,20 @@ static const char *const g_exc_name[32] = {
     "VMM communication", "security", "reserved",
 };
 
-/* ist: 0 = keep current stack, N = TSS.istN */
-static void set_gate(int vec, void *handler, uint8_t ist) {
+/* ist: 0 = keep current stack, N = TSS.istN; attr 0x8E = ring0 int gate */
+static void set_gate_attr(int vec, void *handler, uint8_t ist, uint8_t attr) {
     uint64_t addr = (uint64_t)handler;
     g_idt[vec].offset_low = (uint16_t)(addr & 0xFFFF);
     g_idt[vec].selector = 0x08;
     g_idt[vec].ist = ist;
-    g_idt[vec].type_attr = 0x8E;
+    g_idt[vec].type_attr = attr;
     g_idt[vec].offset_mid = (uint16_t)((addr >> 16) & 0xFFFF);
     g_idt[vec].offset_high = (uint32_t)(addr >> 32);
     g_idt[vec].zero = 0;
+}
+
+static void set_gate(int vec, void *handler, uint8_t ist) {
+    set_gate_attr(vec, handler, ist, 0x8E);
 }
 
 static void pic_remap(void) {
@@ -114,7 +119,19 @@ static void double_fault(struct regs *r) {
 
 void isr_dispatch(struct regs *r) {
     uint64_t vec = r->vector;
+    if (vec == 128) {
+        syscall_dispatch(r);
+        return;
+    }
     if (vec < 32) {
+        /* 从 CPL3 进来的异常不是内核 bug，是用户程序犯规：杀掉它，回 shell */
+        if (r->cs == 0x2B) {
+            kprintf("\n[user] EXCEPTION %u (%s) at CPL3\n",
+                    (unsigned)vec, g_exc_name[vec]);
+            kprintf("[user] rip=%p err=%p cr2=%p rsp=%p\n",
+                    (void *)r->rip, (void *)r->err, (void *)read_cr2(), (void *)r->rsp);
+            proc_kill("usermode fault, not a kernel panic");
+        }
         if (vec == 8) {
             double_fault(r);
         }
@@ -146,6 +163,8 @@ void idt_init(void) {
     set_gate(2, g_stubs[2], 2);  /* NMI on IST2 */
     set_gate(8, g_stubs[8], 1);  /* double fault on IST1 */
     set_gate(18, g_stubs[18], 1); /* machine check shares the DF stack */
+    /* 0x80 是唯一对 CPL3 开放的门：DPL=3 的 64 位中断门 */
+    set_gate_attr(128, (void *)isr128, 0, 0xEE);
     g_idtr.limit = sizeof(g_idt) - 1;
     g_idtr.base = (uint64_t)&g_idt[0];
     pic_remap();

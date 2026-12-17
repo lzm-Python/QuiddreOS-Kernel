@@ -1,0 +1,168 @@
+#include "k.h"
+#include "io.h"
+
+/*
+ * QK 0.2 第二批：ring3 与系统调用
+ *
+ * 这一批只做一件事：让 CPU 真的降权到 CPL3 去跑一段代码，跑完还能安安静静
+ * 回到 ring0，中间靠 int 0x80 说话。没有进程、没有调度，只有一个固定布局的
+ * 用户地址空间：
+ *
+ *   0x400000  用户代码页（4 KiB，U|W）
+ *   0x401000  预留数据页（这批未用）
+ *   0x7ff000  用户栈（4 KiB，U|W），rsp 从 0x800000 往下长
+ *
+ * 用户程序不是编译器编出来的，是这里按字节拼的机器码，只为验证链路：
+ *   write(1, msg, len) -> int 0x80, eax=1
+ *   exit(0)            -> int 0x80, eax=2
+ */
+
+#define USER_CODE       0x400000ull
+#define USER_STACK      0x7ff000ull
+#define USER_STACK_TOP  0x800000ull
+#define MSG_OFFSET      0x800u
+
+static uint8_t g_syscall_stack[16384] __attribute__((aligned(16)));
+
+static uint8_t g_code[4096] __attribute__((aligned(4096)));
+
+/* 注意：这里不能标 noreturn —— 标了编译器会把 call 之后的代码当死代码删掉，
+ * proc_leave 靠 ret 回到 call 的下一条，删了就跳进填充字节里。 */
+extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags);
+extern void proc_leave(void) __attribute__((noreturn));
+
+static const char g_msg[] =
+    "[ring3] hello from CPL3 - this line was printed by a usermode program\n"
+    "[ring3] it owns no privilege; the kernel did the actual writing\n"
+    "[ring3] syscall path: int 0x80 -> idt gate 0x80 (DPL3) -> rsp0 swap -> C\n";
+
+/* 手搓的机器码：write(1, msg, len) 然后 exit(0) */
+static int build_program(uint8_t *p, uint64_t msg_va, uint32_t len, int probe_priv) {
+    int i = 0;
+    if (probe_priv) {
+        p[i++] = 0xFA; /* cli：特权指令，CPL3 执行必然 #GP，用来证明真的降权了 */
+    }
+    p[i++] = 0xB8; p[i++] = 1; p[i++] = 0; p[i++] = 0; p[i++] = 0; /* mov eax,1 */
+    p[i++] = 0xBF; p[i++] = 1; p[i++] = 0; p[i++] = 0; p[i++] = 0; /* mov edi,1 */
+    p[i++] = 0x48; p[i++] = 0xBE;                                   /* movabs rsi,msg */
+    for (int k = 0; k < 8; k++) {
+        p[i++] = (uint8_t)(msg_va >> (8 * k));
+    }
+    p[i++] = 0xBA;                                                  /* mov edx,len */
+    p[i++] = (uint8_t)(len & 0xFF);
+    p[i++] = (uint8_t)((len >> 8) & 0xFF);
+    p[i++] = (uint8_t)((len >> 16) & 0xFF);
+    p[i++] = (uint8_t)((len >> 24) & 0xFF);
+    p[i++] = 0xCD; p[i++] = 0x80;                                   /* int 0x80 */
+    p[i++] = 0xB8; p[i++] = 2; p[i++] = 0; p[i++] = 0; p[i++] = 0;  /* mov eax,2 */
+    p[i++] = 0x31; p[i++] = 0xFF;                                   /* xor edi,edi */
+    p[i++] = 0xCD; p[i++] = 0x80;                                   /* int 0x80 */
+    p[i++] = 0xEB; p[i++] = 0xFE;                                   /* jmp $ */
+    return i;
+}
+
+static void zero_page(uint64_t phys) {
+    uint8_t *p = (uint8_t *)(phys + hhdm_offset());
+    for (int i = 0; i < 4096; i++) {
+        p[i] = 0;
+    }
+}
+
+void proc_run_user(int probe_priv) {
+    uint64_t code_phys = pmm_alloc_page();
+    uint64_t stack_phys = pmm_alloc_page();
+    if (code_phys == 0 || stack_phys == 0) {
+        kprintf("[user] out of memory, cannot build address space\n");
+        if (code_phys) {
+            pmm_free_page(code_phys);
+        }
+        if (stack_phys) {
+            pmm_free_page(stack_phys);
+        }
+        return;
+    }
+
+    zero_page(code_phys);
+    zero_page(stack_phys);
+
+    for (unsigned i = 0; i < sizeof(g_code); i++) {
+        g_code[i] = 0;
+    }
+    int n = build_program(g_code, USER_CODE + MSG_OFFSET, (uint32_t)(sizeof(g_msg) - 1), probe_priv);
+    for (unsigned i = 0; i < sizeof(g_msg) - 1; i++) {
+        g_code[MSG_OFFSET + i] = (uint8_t)g_msg[i];
+    }
+    uint8_t *dst = (uint8_t *)(code_phys + hhdm_offset());
+    for (int i = 0; i < 4096; i++) {
+        dst[i] = g_code[i];
+    }
+
+    vmm_map_user(USER_CODE, code_phys);
+    vmm_map_user(USER_STACK, stack_phys);
+
+    /* 用户态进来的中断落在自己的栈上，不压在 shell 的递归深度上 */
+    gdt_set_rsp0((uint64_t)g_syscall_stack + sizeof(g_syscall_stack));
+
+    kprintf("[user] code  %p <- phys %p, %d bytes\n", (void *)USER_CODE, (void *)code_phys, n);
+    kprintf("[user] stack %p <- phys %p, top %p\n",
+            (void *)USER_STACK, (void *)stack_phys, (void *)USER_STACK_TOP);
+    kprintf("[user] rsp0  %p (dedicated syscall stack)\n", (void *)gdt_rsp0());
+    kprintf("[user] iretq -> cs=0x2b ss=0x33 rflags=0x202, dropping to CPL3\n");
+    if (probe_priv) {
+        kprintf("[user] program starts with cli: CPL3 must refuse it\n");
+    }
+
+    proc_enter(USER_CODE, USER_STACK_TOP, 0x202);
+
+    /* 只有 exit 系统调用会走到这里，考题是回来以后 ring0 还完整 */
+    vmm_unmap_user(USER_CODE);
+    vmm_unmap_user(USER_STACK);
+    pmm_free_page(code_phys);
+    pmm_free_page(stack_phys);
+    kprintf("[user] pages unmapped and freed, cr3 untouched: %p\n", (void *)read_cr3());
+}
+
+void proc_kill(const char *why) {
+    kprintf("\n[user] killed: %s\n", why);
+    kprintf("[user] ring0 recovered without touching the scheduler (there is none yet)\n");
+    gdt_set_rsp0((uint64_t)kstack_top);
+    proc_leave();
+}
+
+void proc_exit(int code) {
+    kprintf("\n[user] exit(%d) accepted, ring3 is gone\n", code);
+    gdt_set_rsp0((uint64_t)kstack_top);
+    proc_leave();
+}
+
+void syscall_dispatch(struct regs *r) {
+    switch (r->rax) {
+    case 1: { /* write(rdi=fd, rsi=buf, rdx=len) */
+        uint64_t len = r->rdx;
+        if (len > 512) {
+            len = 512;
+        }
+        uint64_t done = 0;
+        while (done < len) {
+            uint64_t pa = vmm_user_phys(r->rsi + done);
+            if (pa == 0) {
+                kprintf("[syscall] write: bad user pointer %p\n", (void *)(r->rsi + done));
+                r->rax = (uint64_t)-1;
+                return;
+            }
+            kputc(*(const char *)(pa + hhdm_offset()));
+            done++;
+        }
+        r->rax = done;
+        return;
+    }
+    case 2: /* exit(code) */
+        proc_exit((int)r->rdi);
+        return;
+    default:
+        kprintf("[syscall] unknown nr %lu from cs=%p rip=%p\n",
+                r->rax, (void *)r->cs, (void *)r->rip);
+        r->rax = (uint64_t)-1;
+        return;
+    }
+}

@@ -7,8 +7,8 @@
  *   0x08 ring0 code
  *   0x10 ring0 data
  *   0x18 TSS (16 bytes, occupies slots 3 and 4)
- *   0x20 ring3 code   -> selector 0x23 with RPL 3
- *   0x28 ring3 data   -> selector 0x2B with RPL 3
+ *   0x28 ring3 code   -> selector 0x2B with RPL 3
+ *   0x30 ring3 data   -> selector 0x33 with RPL 3
  */
 
 struct gdt_entry {
@@ -111,3 +111,8 @@ void gdt_init(void) {
 uint64_t gdt_tss_base(void)   { return (uint64_t)&g_tss; }
 uint64_t gdt_rsp0(void)       { return g_tss.rsp0; }
 uint64_t gdt_ist1(void)       { return g_tss.ist1; }
+
+/* 进用户态前把 rsp0 换到专用栈，回来后换回内核栈：中断不会踩 shell 的帧 */
+void gdt_set_rsp0(uint64_t rsp0) {
+    g_tss.rsp0 = rsp0;
+}

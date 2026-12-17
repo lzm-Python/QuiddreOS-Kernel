@@ -29,6 +29,7 @@ void kvprintf(const char *fmt, va_list ap);
 
 /* gdt.c */
 void gdt_init(void);
+void gdt_set_rsp0(uint64_t rsp0);
 uint64_t gdt_tss_base(void);
 uint64_t gdt_rsp0(void);
 uint64_t gdt_ist1(void);
@@ -67,10 +68,21 @@ uint64_t vmm_kvirt(void);
 uint64_t vmm_kphys(void);
 uint64_t vmm_klen(void);
 int vmm_mapped(uint64_t virt);
+void vmm_map_user(uint64_t virt, uint64_t phys);
+void vmm_unmap_user(uint64_t virt);
+uint64_t vmm_user_phys(uint64_t virt);
 
 /* isr.asm stack */
 extern char kstack_top[];
 extern char kstack_bottom[];
+
+/* proc.c - ring3 + syscall */
+void proc_run_user(int probe_priv);
+void proc_exit(int code) __attribute__((noreturn));
+void proc_kill(const char *why) __attribute__((noreturn));
+void syscall_dispatch(struct regs *r);
+extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回来，别标 noreturn */
+extern void proc_leave(void);
 
 /* main.c */
 void kmain_main(void) __attribute__((noreturn));

@@ -28,7 +28,8 @@ static void banner(void) {
 
 static void cmd_info(void) {
     kprintf("kernel      : QK " QK_VERSION " " QK_CODENAME "\n");
-    kprintf("arch        : x86_64, long mode, ring0 only for now\n");
+    kprintf("arch        : x86_64, long mode, ring0 + ring3 entry\n");
+    kprintf("user map    : 0x400000 code, 0x7ff000 stack, int 0x80 syscalls\n");
     kprintf("hhdm offset : %p\n", (void *)hhdm_offset());
     kprintf("cr3         : %p (ours, not the bootloader's)\n", (void *)read_cr3());
     kprintf("hhdm covers : %lu MiB at %p\n",
@@ -74,7 +75,9 @@ static void exec_line(void) {
     kprintf("\n");
     if (g_len > 0) {
         if (str_eq(g_line, "help")) {
-            kprintf("help  info  vmm  probe  ist  clear  fault  halt\n");
+            kprintf("help  info  vmm  probe  ist  user  userbad  clear  fault  halt\n");
+            kprintf("  user      drop to ring3, usermode program prints via syscall, exits\n");
+            kprintf("  userbad   same, but starts with cli: CPL3 must fault and get killed\n");
             kprintf("  vmm    dump our page tables\n");
             kprintf("  probe  read address 0x1000, expect page fault (identity map gone)\n");
             kprintf("  ist    break the stack and raise #BP, expect double fault on IST\n");
@@ -82,6 +85,10 @@ static void exec_line(void) {
             cmd_info();
         } else if (str_eq(g_line, "vmm")) {
             cmd_vmm();
+        } else if (str_eq(g_line, "user")) {
+            proc_run_user(0);
+        } else if (str_eq(g_line, "userbad")) {
+            proc_run_user(1);
         } else if (str_eq(g_line, "clear")) {
             fb_clear();
         } else if (str_eq(g_line, "halt")) {
