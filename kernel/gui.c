@@ -534,24 +534,24 @@ static char *arg_of(char *line) {
 
 static void cmd_disk(void) {
     char b[80];
-    if (ata_present()) {
-        int n = append(b, 0, "ata  : ");
-        n = append(b, n, ata_model());
+    if (fs_ready() && fs_model()[0]) {
+        int n = append(b, 0, "disk : ");
+        n = append(b, n, fs_model());
         b[n] = 0;
         gui_log(b);
         n = append(b, 0, "       ");
-        n = append_num(b, n, (uint64_t)ata_sectors());
+        n = append_num(b, n, (uint64_t)fs_sectors());
         n = append(b, n, " sectors, ");
-        n = append_num(b, n, (uint64_t)ata_sectors() * 512 / 1024 / 1024);
-        n = append(b, n, " MiB, lba28 read only");
+        n = append_num(b, n, (uint64_t)fs_sectors() * 512 / 1024 / 1024);
+        n = append(b, n, " MiB, served by fsd.qe");
         b[n] = 0;
         gui_log(b);
     } else {
-        gui_log("ata  : primary master empty");
+        gui_log("disk : no ata master, fsd has nothing to serve");
     }
     if (qfs_mounted()) {
         int n = append(b, 0, "qfs  : ");
-        n = append(b, n, qfs_backend() == QFS_ATA ? "ata disk" : "limine module");
+        n = append(b, n, "ring3 file service");
         n = append(b, n, ", ");
         n = append_num(b, n, (uint64_t)qfs_files());
         n = append(b, n, " files, ");
@@ -569,8 +569,7 @@ static void cmd_ls(void) {
         gui_log("ls: no filesystem mounted (no disk, no module)");
         return;
     }
-    gui_log(qfs_backend() == QFS_ATA ? "qfs on ata disk, /"
-                                     : "qfs on limine module, /");
+    gui_log("qfs via fsd.qe (ring3), /");
     char b[72];
     for (int i = 0; i < 128; i++) {
         struct qfs_entry *e = qfs_at(i);

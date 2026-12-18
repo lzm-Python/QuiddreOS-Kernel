@@ -40,27 +40,12 @@ static void page_zero_phys(uint64_t phys) {
     }
 }
 
-/* 返回任务号，失败 -1；pml4_out 拿新建的地址空间 */
-int elf_load(const char *name, uint64_t *pml4_out) {
-    struct qfs_entry *e = qfs_find(name);
-    if (!e) {
-        kprintf("[elf] no such file: %s\n", name);
-        return -1;
-    }
-    if (e->size < sizeof(struct elf64_ehdr)) {
-        kprintf("[elf] %s: too small (%lu bytes)\n", name, (unsigned long)e->size);
-        return -1;
-    }
-
-    uint8_t *img = (uint8_t *)kmalloc(e->size);
-    if (!img) {
-        kprintf("[elf] %s: no heap for %lu bytes\n", name, (unsigned long)e->size);
-        return -1;
-    }
-    int got = qfs_read_range(e, 0, img, e->size);
-    if (got != (int)e->size) {
-        kprintf("[elf] %s: short read (%d of %lu)\n", name, got, (unsigned long)e->size);
-        kfree(img);
+/* 从一块已经在内存里的镜像装载：给内嵌的 fsd.qe 和普通程序共用 */
+int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t *pml4_out) {
+    uint8_t *img = (uint8_t *)blob;
+    uint64_t fsize = size;
+    if (fsize < sizeof(struct elf64_ehdr)) {
+        kprintf("[elf] %s: too small (%lu bytes)\n", name, (unsigned long)fsize);
         return -1;
     }
 
@@ -68,18 +53,16 @@ int elf_load(const char *name, uint64_t *pml4_out) {
     if (h->magic != ELF_MAGIC || h->cls != ELFCLASS64 || h->machine != ELF_MACHINE) {
         kprintf("[elf] %s: not an ELF64 x86-64 (magic %08lx cls %u machine %u)\n",
                 name, (unsigned long)h->magic, h->cls, h->machine);
-        kfree(img);
         return -1;
     }
-    if (h->phnum == 0 || h->phoff + (uint64_t)h->phnum * h->phentsize > e->size) {
+    if (h->phnum == 0 || h->phoff + (uint64_t)h->phnum * h->phentsize > fsize) {
         kprintf("[elf] %s: program headers outside the file\n", name);
-        kfree(img);
         return -1;
     }
 
     uint64_t pml4 = vmm_new_space();
     kprintf("[elf] %s: %lu bytes, entry %p, %u phdrs, pml4 %p\n",
-            name, (unsigned long)e->size, (void *)h->entry, h->phnum, (void *)pml4);
+            name, (unsigned long)fsize, (void *)h->entry, h->phnum, (void *)pml4);
 
     int segs = 0;
     uint64_t pages = 0;
@@ -128,15 +111,12 @@ int elf_load(const char *name, uint64_t *pml4_out) {
         uint64_t phys = pmm_alloc_page();
         if (phys == 0) {
             kprintf("[elf] out of memory for stack\n");
-            kfree(img);
             return -1;
         }
         page_zero_phys(phys);
         vmm_map_user_at(pml4, v, phys);
         pages++;
     }
-    kfree(img);
-
     kprintf("[elf] %s: %d segs, %lu pages, stack %p..%p\n",
             name, segs, (unsigned long)pages,
             (void *)(USER_STACK_TOP - 4096ull * USER_STACK_PGS), (void *)USER_STACK_TOP);
@@ -161,6 +141,29 @@ int elf_load(const char *name, uint64_t *pml4_out) {
     }
     kprintf("[elf] task %d queued for %s, cr3 %p\n", t, name, (void *)pml4);
     return t;
+}
+
+/* 从文件系统里取镜像再装（走文件服务） */
+int elf_load(const char *name, uint64_t *pml4_out) {
+    struct qfs_entry *e = qfs_find(name);
+    if (!e) {
+        kprintf("[elf] no such file: %s\n", name);
+        return -1;
+    }
+    uint8_t *img = (uint8_t *)kmalloc(e->size);
+    if (!img) {
+        kprintf("[elf] %s: no heap for %lu bytes\n", name, (unsigned long)e->size);
+        return -1;
+    }
+    int got = qfs_read_range(e, 0, img, e->size);
+    if (got != (int)e->size) {
+        kprintf("[elf] %s: short read (%d of %lu)\n", name, got, (unsigned long)e->size);
+        kfree(img);
+        return -1;
+    }
+    int rc = elf_load_blob(name, img, e->size, pml4_out);
+    kfree(img);
+    return rc;
 }
 
 int elf_run(const char *name) {

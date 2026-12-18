@@ -146,6 +146,18 @@ tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 
 详见 `docs/QK-0.2-第九批.md`。
 
+## 0.2 第十批：文件系统下沉 ring3
+
+- TSS 加 IO 位图，ring3 只放行 ATA 端口 `0x1F0..0x1F7` / `0x3F6..0x3F7`。
+- ATA PIO 与 QFS（超级块、文件表、写路径、mkfs）整体搬进 `fsd.qe`，内核删除
+  `kernel/ata.c` 与 `kernel/qfs.c`。
+- 内核侧 `fsrpc.c`：44 B 请求 / 64 B 答复两条管道 + 64 KiB 窗口，`sti; hlt` 轮询等答复。
+- `fsd.qe` 用 `objcopy` 内嵌进内核镜像，`elf_load_blob()` 直接装载，解决"文件服务不能从盘上加载"。
+- `qfs_*` API 名字不变，`gui.c` / `elf.c` / `file.c` 不改逻辑，背后全换成 RPC。
+- 修掉窗口被当成连续物理内存导致超过 4 KiB 读错的 bug。
+
+详见 `docs/QK-0.2-第十批.md`。
+
 ## 路线
 
 | 版本 | 目标 |

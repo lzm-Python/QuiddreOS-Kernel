@@ -45,7 +45,23 @@ struct tss {
 
 static struct gdt_entry g_gdt[7];
 static struct gdt_ptr g_gdtr;
-static struct tss g_tss;
+
+/* IO 位图必须紧跟在 TSS 后面，TSS 的 limit 得把位图一起盖住，
+ * 否则 ring3 的 in/out 一律 #GP。8192 字节刚好覆盖 65536 个端口。 */
+struct tss_block {
+    struct tss t;
+    uint8_t iopb[8192];
+};
+static struct tss_block g_tb;
+#define g_tss (g_tb.t)
+
+/* 只放行 ATA 主通道：0x1F0..0x1F7 命令块、0x3F6..0x3F7 控制块，
+ * 其余端口对 ring3 仍然是禁区（键盘 0x60/0x64 不在这里面）。 */
+static void iopb_allow(uint16_t lo, uint16_t hi) {
+    for (uint32_t p = lo; p <= hi; p++) {
+        g_tb.iopb[p / 8] &= (uint8_t)~(1 << (p % 8));
+    }
+}
 
 /* interrupt stacks: do not use the stack you are trying to save */
 static uint8_t g_stack_df[16384] __attribute__((aligned(16)));
@@ -89,18 +105,23 @@ void gdt_init(void) {
     set_entry(5, 0xFA, 0xAF); /* ring3 code */
     set_entry(6, 0xF2, 0xCF); /* ring3 data */
 
-    for (unsigned i = 0; i < sizeof(g_tss); i++) {
-        ((uint8_t *)&g_tss)[i] = 0;
+    for (unsigned i = 0; i < sizeof(g_tb); i++) {
+        ((uint8_t *)&g_tb)[i] = 0;
     }
+    for (unsigned i = 0; i < sizeof(g_tb.iopb); i++) {
+        g_tb.iopb[i] = 0xFF; /* 默认全禁 */
+    }
+    iopb_allow(0x1F0, 0x1F7);
+    iopb_allow(0x3F6, 0x3F7);
+    g_tss.iomap_base = (uint16_t)sizeof(struct tss);
     uint64_t df_top = (uint64_t)g_stack_df + sizeof(g_stack_df);
     uint64_t nmi_top = (uint64_t)g_stack_nmi + sizeof(g_stack_nmi);
     uint64_t ktop = (uint64_t)kstack_top;
     g_tss.rsp0 = ktop;
     g_tss.ist1 = df_top;
     g_tss.ist2 = nmi_top;
-    g_tss.iomap_base = sizeof(g_tss); /* no IO bitmap: everything in ring3 faults */
 
-    set_tss_entry(3, (uint64_t)&g_tss, sizeof(g_tss) - 1);
+    set_tss_entry(3, (uint64_t)&g_tb, sizeof(g_tb) - 1);
 
     g_gdtr.limit = sizeof(g_gdt) - 1;
     g_gdtr.base = (uint64_t)&g_gdt[0];

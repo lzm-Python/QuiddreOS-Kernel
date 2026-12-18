@@ -13,7 +13,7 @@ CFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector \
 LDFLAGS := -T linker.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64
 
 SRCS_C := $(wildcard kernel/*.c)
-OBJS   := $(SRCS_C:.c=.o) kernel/isr.o
+OBJS   := $(SRCS_C:.c=.o) kernel/isr.o build/fsd_blob.o
 
 # 第四批：用户态程序与 qfs 盘镜像
 USRDIR    := build/usr
@@ -28,7 +28,7 @@ UCFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector -f
            -Wall -Wextra -O2 -nostdlib -Iboot/usr/c
 UCDIR    := build/uc
 UC_OBJS  := $(UCDIR)/crt0.o $(UCDIR)/libc.o
-UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli
+UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli fsd
 UC_QES   := $(patsubst %,$(UCDIR)/%.qe,$(UC_PROGS))
 
 $(UCDIR)/crt0.o: boot/usr/c/crt0.S
@@ -66,6 +66,11 @@ kernel/%.o: kernel/%.c
 
 kernel/%.o: kernel/%.asm
 	$(NASM) -f elf64 $< -o $@
+
+# 第十批：文件服务内嵌进内核镜像，内核才能不靠"读盘"把自己拉起来
+build/fsd_blob.o: $(UCDIR)/fsd.qe
+	@mkdir -p build
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/fsd.qe fsd_blob.o
 
 $(KERNEL): $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)

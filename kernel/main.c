@@ -21,34 +21,18 @@ static int g_len;
 static void cmd_tasks(void);
 static char *arg_of(char *line);
 
-static void fs_boot(void) {
-    if (ata_init()) {
-        kprintf("[boot] ata  : %s, %lu MiB, lba28 read\n", ata_model(),
-                (unsigned long)(ata_sectors() * 512 / 1024 / 1024));
-    } else {
-        kprintf("[boot] ata  : primary master empty\n");
-    }
-    int rc = qfs_mount_ata();
-    if (rc == 0) {
-        kprintf("[boot] qfs  : mounted from ata, %lu files\n",
-                (unsigned long)qfs_files());
-        return;
-    }
-    if (ata_present()) {
-        kprintf("[boot] qfs  : ata present but not qfs (rc %d)\n", rc);
-    }
+static const void *g_ramdisk;
+static uint64_t g_ramdisk_len;
+
+/* ISO 里那张 qfs.img 还是由引导器读进内存，但现在它只是"给文件服务的内存盘"，
+ * 内核自己不再解析 QFS，也不碰 ATA 端口。 */
+static void fs_take_module(void) {
     if (module_request.response && module_request.response->module_count > 0) {
         struct limine_file *f = module_request.response->modules[0];
-        int r = qfs_mount_mem(f->address, f->size);
-        if (r == 0) {
-            kprintf("[boot] qfs  : mounted from module %s (%lu KiB), %lu files\n",
-                    f->path ? f->path : "?", (unsigned long)(f->size / 1024),
-                    (unsigned long)qfs_files());
-        } else {
-            kprintf("[boot] qfs  : module present but bad image (rc %d)\n", r);
-        }
-    } else {
-        kprintf("[boot] qfs  : no module, filesystem unavailable\n");
+        g_ramdisk = f->address;
+        g_ramdisk_len = f->size;
+        kprintf("[boot] ramdisk: %s, %lu KiB (given to fsd.qe)\n",
+                f->path ? f->path : "?", (unsigned long)(f->size / 1024));
     }
 }
 
@@ -113,16 +97,16 @@ static char *arg_of(char *line) {
 }
 
 static void cmd_disk(void) {
-    if (ata_present()) {
-        kprintf("ata  : %s, %lu sectors (%lu MiB), lba28 read only\n", ata_model(),
-                (unsigned long)ata_sectors(),
-                (unsigned long)(ata_sectors() * 512 / 1024 / 1024));
+    if (fs_ready() && fs_model()[0]) {
+        kprintf("disk : %s, %lu sectors (%lu MiB), served by fsd.qe\n", fs_model(),
+                (unsigned long)fs_sectors(),
+                (unsigned long)(fs_sectors() * 512 / 1024 / 1024));
     } else {
-        kprintf("ata  : primary master empty\n");
+        kprintf("disk : no ata master\n");
     }
     if (qfs_mounted()) {
         kprintf("qfs  : %s, %lu files, %lu KiB\n",
-                qfs_backend() == QFS_ATA ? "ata disk" : "limine module",
+                "ring3 file service",
                 (unsigned long)qfs_files(),
                 (unsigned long)(qfs_total_sectors() * 512 / 1024));
     } else {
@@ -329,7 +313,7 @@ void kmain_main(void) {
     kprintf("[boot] timer + keyboard\n");
     timer_init();
     keyboard_init();
-    fs_boot();
+    fs_take_module();
     kfile_init();
     pipe_init();
     shm_init();
@@ -350,6 +334,12 @@ void kmain_main(void) {
             gfx_width(), gfx_height());
     kprintf("[boot] ps/2 mouse on irq12\n");
     mouse_init();
+
+    if (fs_service_start(g_ramdisk, g_ramdisk_len) == 0) {
+        kprintf("[boot] file service online: %lu files\n", (unsigned long)qfs_files());
+    } else {
+        kprintf("[boot] file service NOT running\n");
+    }
 
     kprintf("[boot] spawning gui task\n");
     if (sched_spawn("gui", gui_task) < 0) {

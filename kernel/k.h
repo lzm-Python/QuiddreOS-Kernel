@@ -170,13 +170,12 @@ extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回�
 extern void proc_leave(void);
 
 /* ata.c - primary master, LBA28, read only */
-int ata_init(void);
-int ata_present(void);
-uint32_t ata_sectors(void);
-const char *ata_model(void);
-int ata_read(uint32_t lba, uint32_t count, void *out);
-int ata_write(uint32_t lba, uint32_t count, const void *src);
-int ata_flush(void);
+/* fsrpc.c：文件服务（ATA + QFS 现在住在 ring3 的 fsd.qe 里） */
+int fs_service_start(const void *ramdisk, uint64_t ramdisk_len);
+int fs_ready(void);
+const char *fs_model(void);
+uint32_t fs_sectors(void);
+uint32_t fs_used_sectors(void);
 
 /* pipe.c */
 struct pipe;
@@ -226,6 +225,7 @@ struct qfs_entry { /* 64 B，和 tools/mkfs_qfs.py 逐字节对齐 */
 enum { QFS_NONE = 0, QFS_ATA = 1, QFS_MEM = 2 };
 int qfs_mount_ata(void);
 int qfs_mount_mem(const void *addr, uint64_t len);
+
 int qfs_mounted(void);
 int qfs_backend(void);
 uint32_t qfs_files(void);
@@ -248,6 +248,7 @@ uint64_t heap_mapped(void);
 
 /* elf.c */
 int elf_run(const char *name);
+int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t *pml4_out);
 
 /* main.c */
 void kmain_main(void) __attribute__((noreturn));
