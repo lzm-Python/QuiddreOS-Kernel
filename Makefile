@@ -15,11 +15,18 @@ LDFLAGS := -T linker.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64
 SRCS_C := $(wildcard kernel/*.c)
 OBJS   := $(SRCS_C:.c=.o) kernel/isr.o
 
+# 第四批：用户态程序与 qfs 盘镜像
+USRDIR    := build/usr
+USER_SRCS := $(wildcard boot/usr/*.S)
+USER_OBJS := $(patsubst boot/usr/%.S,$(USRDIR)/%.o,$(USER_SRCS))
+USER_QES  := $(patsubst boot/usr/%.S,$(USRDIR)/%.qe,$(USER_SRCS))
+QFS       := build/qfs.img
+
 KERNEL := qk.elf
 ISO    := qk.iso
 ISODIR := build/iso
 
-.PHONY: all clean run run-gui iso
+.PHONY: all clean run run-gui run-disk iso usr qfs
 
 all: $(KERNEL)
 
@@ -42,10 +49,27 @@ $(KERNEL): $(OBJS) linker.ld
 $(LIMINE):
 	cd boot/limine && $(CC) -std=c99 -D_FILE_OFFSET_BITS=64 -O2 limine.c -o limine
 
-iso: all $(LIMINE)
+$(USRDIR)/%.o: boot/usr/%.S
+	@mkdir -p $(USRDIR)
+	$(CC) --target=x86_64-elf -c -nostdlib $< -o $@
+
+$(USRDIR)/%.qe: $(USRDIR)/%.o boot/usr/usr.ld
+	$(LD) -T boot/usr/usr.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64 -o $@ $<
+	@echo "built $@ ($$(stat -c%s $@) bytes)"
+
+usr: $(USER_QES)
+
+$(QFS): usr tools/mkfs_qfs.py
+	python3 tools/mkfs_qfs.py --out $(QFS) --size-mb 16 --dir $(USRDIR) \
+		--add readme.txt:tools/qfs-readme.txt
+
+qfs: $(QFS)
+
+iso: all $(LIMINE) $(QFS)
 	rm -rf $(ISODIR)
 	mkdir -p $(ISODIR)/boot/limine $(ISODIR)/EFI/BOOT
 	cp $(KERNEL) $(ISODIR)/boot/qk.elf
+	cp $(QFS) $(ISODIR)/boot/qfs.img
 	cp boot/limine.conf $(ISODIR)/boot/limine.conf
 	cp boot/limine/limine-bios.sys boot/limine/limine-bios-cd.bin boot/limine/limine-uefi-cd.bin $(ISODIR)/boot/limine/
 	cp boot/limine/BOOTX64.EFI $(ISODIR)/EFI/BOOT/
@@ -57,7 +81,13 @@ iso: all $(LIMINE)
 	@echo "built $(ISO) ($$(stat -c%s $(ISO)) bytes)"
 
 run: iso
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -serial stdio -display none -no-reboot
+	qemu-system-x86_64 -M pc -m 256M -cdrom $(ISO) -serial stdio -display none -no-reboot
+
+# 第四批的验证姿势：q35 没有 legacy ide，跑 ata 要用 pc 机型挂一块盘
+run-disk: iso
+	qemu-system-x86_64 -M pc -m 256M -cdrom $(ISO) \
+		-drive file=$(QFS),format=raw,if=ide,index=0 \
+		-serial stdio -no-reboot
 
 run-gui: iso
 	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -serial stdio -no-reboot

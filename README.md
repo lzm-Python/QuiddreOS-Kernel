@@ -2,7 +2,8 @@
 
 Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，只借鉴其分层思路。
 
-当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST、抢占式多任务，并且内核自己画出了桌面。
+当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST、抢占式多任务、内核自己画出的桌面，
+外加 **QFS 文件系统 + ELF64 加载器**：能跑磁盘上的 ELF，不再只跑写死的机器码。
 
 ## 0.2 已具备
 
@@ -19,7 +20,11 @@ Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，
 - **抢占式调度**：12 个任务槽、每任务 16 KiB 内核栈、12 ms 时间片，定时器 IRQ / `int 0x81` 自愿让出 / 系统调用返回全走同一条中断帧切换路径
 - **内核自带桌面**：1280x800x32 帧缓冲、三个可拖动窗口（System / Console / Tasks）、底栏任务条、PS/2 鼠标（IRQ12）、8x16 字体、脏矩形重绘（拖窗口不整屏刷）
 - 控制台窗口：`help` / `info` / `tasks` / `clear` / `spin` / `user` / `halt`，可直接现场起 ring3 任务或 CPU 忙循环任务，验证抢占
-- 内置极简 shell（无帧缓冲时的退路）：`help` / `info` / `vmm` / `probe` / `ist` / `user` / `userbad` / `clear` / `halt` / `fault`
+- 内置极简 shell（无帧缓冲时的退路）：`help` / `info` / `vmm` / `probe` / `ist` / `disk` / `ls` / `cat` / `run` / `user` / `userbad` / `clear` / `halt` / `fault`
+- **ATA PIO 块设备**（第四批）：primary master、LBA28、只读，IDENTIFY 取型号与容量
+- **QFS 文件系统**（第四批）：512 B 扇区、128 项文件表、单层根目录；后端支持 ATA 真盘与 limine 内存模块，ISO 因此自带文件系统
+- **ELF64 加载器**（第四批）：读 QFS 里的可执行文件，按 PT_LOAD 逐页分配填数据，带 U 位映射，用户栈在 0x2000000 下方，交给调度器当 ring3 任务
+- 控制台新命令：`disk`（盘与文件系统状态）/ `ls`（根目录）/ `cat FILE` / `run FILE`（加载并执行 ELF）
 
 ## 构建
 
@@ -31,8 +36,11 @@ make          # 生成 qk.elf
 sh tools/fetch-limine.sh   # 首次拉取 Limine 引导器与头文件
 make iso      # 生成 qk.iso（BIOS+UEFI 可引导）
 make run      # QEMU 无界面启动，串口直接打到终端
+make qfs      # 用 tools/mkfs_qfs.py 打包 build/qfs.img（含 hello.qe / spin.qe / readme.txt）
+make run-disk # -M pc + 挂 qfs.img 当 primary master，验 ata 读路径
 python3 tools/smoke03.py user  # 自动验：ring3 → int 0x80 write/exit → 回内核，再验 CPL3 越权被拦
 python3 tools/smoke04.py all   # 自动验：桌面 → 控制台命令 → 起 ring3 任务 → 鼠标 → 抢占
+python3 tools/smoke05.py all   # 自动验：ata + qfs → ls / cat / run hello.qe → run spin.qe 抢占
 python3 tools/smoke02.py vmm   # 自动验：页表接管 + 恒等映射消失
 python3 tools/smoke02.py ist   # 自动验：双重错误被 IST 接住
 make run-gui  # QEMU 带窗口启动，可看帧缓冲
@@ -60,6 +68,11 @@ kernel/sched.c   抢占式调度器（中断帧切换 / 睡眠 / 退出）
 kernel/gfx.c     绘图基元（带裁剪区）
 kernel/gui.c     桌面、窗口、任务栏、控制台
 kernel/mouse.c   PS/2 鼠标
+kernel/ata.c     ATA PIO 块设备（只读）
+kernel/qfs.c     QFS 文件系统（ata / limine 模块两个后端）
+kernel/elf.c     ELF64 加载器
+boot/usr/        用户态程序源码（hello.S / spin.S / usr.ld）
+tools/mkfs_qfs.py QFS 镜像打包器（与内核结构体逐字节一致）
 kernel/pmm.c     物理页位图分配器
 kernel/vmm.c     自建四级页表（HHDM + 内核映像）
 kernel/fb.c      帧缓冲文字终端
@@ -72,6 +85,7 @@ tools/smoke.py   QEMU 冒烟测试（0.1）
 tools/smoke02.py QEMU 冒烟测试（0.2 第一批：vmm / ist）
 tools/smoke03.py QEMU 冒烟测试（0.2 第二批：ring3 / syscall）
 tools/smoke04.py QEMU 冒烟测试（0.2 第三批：桌面 / 鼠标 / 调度）
+tools/smoke05.py QEMU 冒烟测试（0.2 第四批：qfs / ELF 加载 / ring3 抢占）
 tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 ```
 
@@ -84,7 +98,7 @@ tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 | 0.1 | 可引导骨架：串口、帧缓冲、中断、物理内存、panic |
 | 0.2 | 虚拟内存、内核线程与 ring3 进程、上下文切换、调度、自带桌面 |
 | 0.3 | 每任务独立地址空间、窗口内容裁剪、微内核闭环：同步 IPC + 事件、init 服务、用户态串口驱动，内核不再直接碰硬件 |
-| 0.4 | 只读文件系统服务、ELF 加载器、BL 编译器接管一个内核模块 |
+| 0.4 | 文件系统写路径、每任务独立地址空间、文件服务下沉到 ring3、BL 编译器接管一个内核模块 |
 
 内核边界从 0.1 就固定：内核只做**调度、IPC、内存、中断转发**四件事，驱动与文件系统一律 ring3 服务。这是后面加宏内核变体、加异构、加 Linux 兼容层都不需要推倒重来的前提。
 

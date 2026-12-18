@@ -63,6 +63,7 @@ void gui_task(void);
 void gui_spin_entry(void);
 void gui_capture(char c);
 void gui_log(const char *s);
+void gui_stream(char c);
 
 /* sched.c */
 int sched_on(void);
@@ -147,6 +148,35 @@ void syscall_dispatch(struct regs *r);
 int proc_spawn_user(const char *name, int slot);
 extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回来，别标 noreturn */
 extern void proc_leave(void);
+
+/* ata.c - primary master, LBA28, read only */
+int ata_init(void);
+int ata_present(void);
+uint32_t ata_sectors(void);
+const char *ata_model(void);
+int ata_read(uint32_t lba, uint32_t count, void *out);
+
+/* qfs.c */
+struct qfs_entry { /* 64 B，和 tools/mkfs_qfs.py 逐字节对齐 */
+    char name[40];
+    uint32_t start;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t reserved[3];
+};
+enum { QFS_NONE = 0, QFS_ATA = 1, QFS_MEM = 2 };
+int qfs_mount_ata(void);
+int qfs_mount_mem(const void *addr, uint64_t len);
+int qfs_mounted(void);
+int qfs_backend(void);
+uint32_t qfs_files(void);
+uint32_t qfs_total_sectors(void);
+struct qfs_entry *qfs_at(int i);
+struct qfs_entry *qfs_find(const char *name);
+int qfs_read_range(struct qfs_entry *e, uint32_t off, void *buf, uint32_t len);
+
+/* elf.c */
+int elf_run(const char *name);
 
 /* main.c */
 void kmain_main(void) __attribute__((noreturn));

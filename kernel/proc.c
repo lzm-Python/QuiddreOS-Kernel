@@ -206,7 +206,8 @@ void syscall_dispatch(struct regs *r) {
                 r->rax = (uint64_t)-1;
                 return;
             }
-            kputc(*(const char *)(pa + hhdm_offset()));
+            char ch = *(const char *)(pa + hhdm_offset());
+            kputc(ch); /* fb_putc 在图形模式下会自己转到 Console 窗口里，这里不要重复 */
             done++;
         }
         r->rax = done;

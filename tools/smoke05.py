@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""QK 0.2 第四批冒烟：ata 盘 + qfs + ELF 加载 + ring3 抢占。
+
+用法： python3 tools/smoke05.py [fs|preempt|all]
+"""
+import os, shutil, socket, subprocess, sys, time, select
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ISO = os.path.join(ROOT, "qk.iso")
+IMG = os.path.join(ROOT, "build", "qfs.img")
+OUT = os.path.join(ROOT, "build")
+DISK = "/tmp/qk5-disk.img"
+MON = "/tmp/qk5-mon.sock"
+SER = os.path.join(OUT, "s5.log")
+
+
+def mon(cmd, wait=0.35):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(MON)
+    s.settimeout(2.0)
+    s.recv(8192)
+    s.sendall((cmd + "\n").encode())
+    time.sleep(wait)
+    buf = b""
+    try:
+        while True:
+            r, _, _ = select.select([s], [], [], 0.2)
+            if not r:
+                break
+            chunk = s.recv(8192)
+            if not chunk:
+                break
+            buf += chunk
+    except socket.timeout:
+        pass
+    s.close()
+    return buf.decode(errors="replace")
+
+
+def shot(name):
+    p = os.path.join(OUT, name)
+    mon("screendump %s" % p, 0.8)
+    print("shot ->", p, os.path.getsize(p) if os.path.exists(p) else "MISSING")
+    return p
+
+
+def key(k):
+    mon("sendkey %s" % k, 0.10)
+
+
+def typ(text):
+    table = {" ": "spc", "-": "minus", "_": "shift-minus", ".": "dot", "/": "slash"}
+    for ch in text:
+        key(table.get(ch, ch))
+
+
+def cmd(text, wait=1.2):
+    typ(text)
+    key("ret")
+    time.sleep(wait)
+
+
+def main():
+    steps = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if os.path.exists(MON):
+        os.unlink(MON)
+    os.makedirs(OUT, exist_ok=True)
+    if os.path.exists(SER):
+        os.unlink(SER)
+    shutil.copyfile(IMG, DISK)
+
+    qemu = [
+        "qemu-system-x86_64", "-M", "pc", "-m", "256M",
+        "-cdrom", ISO,
+        "-drive", "file=%s,format=raw,if=ide,index=0,file.locking=off" % DISK,
+        "-serial", "file:" + SER,
+        "-display", "none", "-vnc", ":9", "-no-reboot",
+        "-monitor", "unix:%s,server,nowait" % MON,
+    ]
+    proc = subprocess.Popen(qemu, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(7.5)
+        shot("s5-1-desktop.ppm")
+
+        if steps in ("fs", "all"):
+            cmd("disk", 0.8)
+            shot("s5-2-disk.ppm")
+            cmd("ls", 0.8)
+            shot("s5-3-ls.ppm")
+            cmd("cat readme.txt", 1.0)
+            shot("s5-4-cat.ppm")
+            cmd("run hello.qe", 2.5)
+            shot("s5-5-run.ppm")
+            cmd("tasks", 1.0)
+            shot("s5-6-tasks.ppm")
+
+        if steps in ("preempt", "all"):
+            cmd("run spin.qe", 2.5)
+            shot("s5-7-spin-run.ppm")
+            cmd("tasks", 1.2)
+            shot("s5-8-spin-tasks.ppm")
+            for _ in range(10):
+                mon("mouse_move 9 -6", 0.05)
+            time.sleep(0.6)
+            shot("s5-9-spin-mouse.ppm")
+
+        time.sleep(0.5)
+        print("--- serial tail ---")
+        if os.path.exists(SER):
+            with open(SER, "r", errors="replace") as f:
+                print(f.read()[-2500:])
+    finally:
+        try:
+            mon("quit", 0.2)
+        except Exception:
+            pass
+        time.sleep(0.5)
+        if proc.poll() is None:
+            proc.kill()
+
+
+if __name__ == "__main__":
+    main()

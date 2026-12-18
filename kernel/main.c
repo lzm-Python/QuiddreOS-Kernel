@@ -9,11 +9,48 @@ static volatile struct limine_hhdm_request hhdm_request = {
     .revision = 0,
 };
 
+/* 第四批：整盘 qfs.img 作为模块被引导器读进内存，ISO 因此自带文件系统 */
+static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0,
+};
+
 static char g_line[128];
 static int g_len;
 
-static int str_eq(const char *a, const char *b);
 static void cmd_tasks(void);
+static char *arg_of(char *line);
+
+static void fs_boot(void) {
+    if (ata_init()) {
+        kprintf("[boot] ata  : %s, %lu MiB, lba28 read\n", ata_model(),
+                (unsigned long)(ata_sectors() * 512 / 1024 / 1024));
+    } else {
+        kprintf("[boot] ata  : primary master empty\n");
+    }
+    int rc = qfs_mount_ata();
+    if (rc == 0) {
+        kprintf("[boot] qfs  : mounted from ata, %lu files\n",
+                (unsigned long)qfs_files());
+        return;
+    }
+    if (ata_present()) {
+        kprintf("[boot] qfs  : ata present but not qfs (rc %d)\n", rc);
+    }
+    if (module_request.response && module_request.response->module_count > 0) {
+        struct limine_file *f = module_request.response->modules[0];
+        int r = qfs_mount_mem(f->address, f->size);
+        if (r == 0) {
+            kprintf("[boot] qfs  : mounted from module %s (%lu KiB), %lu files\n",
+                    f->path ? f->path : "?", (unsigned long)(f->size / 1024),
+                    (unsigned long)qfs_files());
+        } else {
+            kprintf("[boot] qfs  : module present but bad image (rc %d)\n", r);
+        }
+    } else {
+        kprintf("[boot] qfs  : no module, filesystem unavailable\n");
+    }
+}
 
 uint64_t hhdm_offset(void) {
     return hhdm_request.response ? hhdm_request.response->offset : 0;
@@ -62,53 +99,136 @@ static void cmd_vmm(void) {
     kprintf("probe hhdm+0 %s\n", vmm_mapped(hhdm_offset()) ? "mapped" : "MISSING (fatal)");
 }
 
-static int str_eq(const char *a, const char *b) {
-    while (*a && *b) {
-        if (*a != *b) {
-            return 0;
-        }
-        a++;
-        b++;
+static char *arg_of(char *line) {
+    while (*line && *line != ' ') {
+        line++;
     }
-    return *a == 0 && *b == 0;
+    while (*line == ' ') {
+        line++;
+    }
+    return *line ? line : 0;
+}
+
+static void cmd_disk(void) {
+    if (ata_present()) {
+        kprintf("ata  : %s, %lu sectors (%lu MiB), lba28 read only\n", ata_model(),
+                (unsigned long)ata_sectors(),
+                (unsigned long)(ata_sectors() * 512 / 1024 / 1024));
+    } else {
+        kprintf("ata  : primary master empty\n");
+    }
+    if (qfs_mounted()) {
+        kprintf("qfs  : %s, %lu files, %lu KiB\n",
+                qfs_backend() == QFS_ATA ? "ata disk" : "limine module",
+                (unsigned long)qfs_files(),
+                (unsigned long)(qfs_total_sectors() * 512 / 1024));
+    } else {
+        kprintf("qfs  : not mounted\n");
+    }
+}
+
+static void cmd_ls(void) {
+    if (!qfs_mounted()) {
+        kprintf("ls: no filesystem mounted\n");
+        return;
+    }
+    for (int i = 0; i < 128; i++) {
+        struct qfs_entry *e = qfs_at(i);
+        if (!e) {
+            continue;
+        }
+        kprintf("%-32s %lu B\n", e->name, (unsigned long)e->size);
+    }
+}
+
+static void cmd_cat(const char *name) {
+    struct qfs_entry *e = qfs_find(name);
+    if (!e) {
+        kprintf("cat: no such file: %s\n", name);
+        return;
+    }
+    static uint8_t buf[4096];
+    int n = qfs_read_range(e, 0, buf, sizeof(buf));
+    if (n < 0) {
+        kprintf("cat: read error %d\n", n);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        kputc((char)buf[i]);
+    }
+    if (n == 0 || buf[n - 1] != '\n') {
+        kputc('\n');
+    }
+}
+
+/* 按词比较，"cat FILE" 也能命中 cat 分支 */
+static int word_eq(const char *line, const char *w) {
+    while (*w && *line == *w) {
+        line++;
+        w++;
+    }
+    return *w == 0 && (*line == 0 || *line == ' ');
 }
 
 static void exec_line(void) {
     g_line[g_len] = 0;
     kprintf("\n");
     if (g_len > 0) {
-        if (str_eq(g_line, "help")) {
-            kprintf("help  info  vmm  probe  ist  user  userbad  clear  fault  halt\n");
-            kprintf("  user      drop to ring3, usermode program prints via syscall, exits\n");
+        char *arg = arg_of(g_line);
+        if (word_eq(g_line, "help")) {
+            kprintf("help  info  vmm  probe  ist  tasks  disk  ls  cat  run  user  userbad  clear  halt\n");
+            kprintf("  disk      ata drive + qfs state\n");
+            kprintf("  ls        list files in qfs root\n");
+            kprintf("  cat FILE  dump a file (up to 4 KiB)\n");
+            kprintf("  run FILE  load ELF64 from qfs and run it at ring3\n");
+            kprintf("  user      built-in ring3 program, prints via syscall, exits\n");
             kprintf("  userbad   same, but starts with cli: CPL3 must fault and get killed\n");
-            kprintf("  tasks  task list with states\n");
-            kprintf("  vmm    dump our page tables\n");
-            kprintf("  probe  read address 0x1000, expect page fault (identity map gone)\n");
-            kprintf("  ist    break the stack and raise #BP, expect double fault on IST\n");
-        } else if (str_eq(g_line, "info")) {
+            kprintf("  tasks     task list with states\n");
+            kprintf("  vmm       dump our page tables\n");
+            kprintf("  probe     read address 0x1000, expect page fault (identity map gone)\n");
+            kprintf("  ist       break the stack and raise #BP, expect double fault on IST\n");
+        } else if (word_eq(g_line, "info")) {
             cmd_info();
-        } else if (str_eq(g_line, "vmm")) {
+        } else if (word_eq(g_line, "disk")) {
+            cmd_disk();
+        } else if (word_eq(g_line, "ls")) {
+            cmd_ls();
+        } else if (word_eq(g_line, "cat")) {
+            if (!arg) {
+                kprintf("usage: cat FILE\n");
+            } else {
+                cmd_cat(arg);
+            }
+        } else if (word_eq(g_line, "run")) {
+            if (!arg) {
+                kprintf("usage: run FILE\n");
+            } else if (!qfs_mounted()) {
+                kprintf("run: no filesystem mounted\n");
+            } else {
+                elf_run(arg);
+            }
+        } else if (word_eq(g_line, "vmm")) {
             cmd_vmm();
-        } else if (str_eq(g_line, "tasks")) {
+        } else if (word_eq(g_line, "tasks")) {
             cmd_tasks();
-        } else if (str_eq(g_line, "user")) {
+        } else if (word_eq(g_line, "user")) {
             proc_run_user(0);
-        } else if (str_eq(g_line, "userbad")) {
+        } else if (word_eq(g_line, "userbad")) {
             proc_run_user(1);
-        } else if (str_eq(g_line, "clear")) {
+        } else if (word_eq(g_line, "clear")) {
             fb_clear();
-        } else if (str_eq(g_line, "halt")) {
+        } else if (word_eq(g_line, "halt")) {
             kprintf("halt requested, stopping cpu\n");
             panic("halted by user");
-        } else if (str_eq(g_line, "fault")) {
+        } else if (word_eq(g_line, "fault")) {
             kprintf("deliberate page fault in 3.. 2.. 1..\n");
             volatile uint64_t *bad = (volatile uint64_t *)0xdead0000ULL;
             (void)*bad;
-        } else if (str_eq(g_line, "probe")) {
+        } else if (word_eq(g_line, "probe")) {
             kprintf("reading 0x1000 through a tree with no identity map...\n");
             volatile uint64_t *zero = (volatile uint64_t *)0x1000ULL;
             kprintf("value %lx  <- if you see this, the identity map still exists\n", *zero);
-        } else if (str_eq(g_line, "ist")) {
+        } else if (word_eq(g_line, "ist")) {
             kprintf("breaking rsp and raising breakpoint, expecting double fault...\n");
             dfault_trip(0xdead0000ULL);
         } else {
@@ -203,6 +323,7 @@ void kmain_main(void) {
     kprintf("[boot] timer + keyboard\n");
     timer_init();
     keyboard_init();
+    fs_boot();
 
     kprintf("\n[boot] interrupts on\n");
     cpu_sti();

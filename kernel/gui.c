@@ -476,15 +476,13 @@ static void mouse_poll(void) {
 
 /* ---------------- 控制台命令 ---------------- */
 
-static int str_eq2(const char *a, const char *b) {
-    while (*a && *b) {
-        if (*a != *b) {
-            return 0;
-        }
-        a++;
-        b++;
+/* 按词比较：line 在空格处就结束，这样 "cat FILE" 也能进 cat 分支 */
+static int word_eq(const char *line, const char *w) {
+    while (*w && *line == *w) {
+        line++;
+        w++;
     }
-    return *a == 0 && *b == 0;
+    return *w == 0 && (*line == 0 || *line == ' ');
 }
 
 static void cmd_tasks(void) {
@@ -508,6 +506,97 @@ static void cmd_tasks(void) {
     }
 }
 
+/* 命令后面第一个空格起的参数，没有就返回 0 */
+static char *arg_of(char *line) {
+    while (*line && *line != ' ') {
+        line++;
+    }
+    while (*line == ' ') {
+        line++;
+    }
+    return *line ? line : 0;
+}
+
+static void cmd_disk(void) {
+    char b[80];
+    if (ata_present()) {
+        int n = append(b, 0, "ata  : ");
+        n = append(b, n, ata_model());
+        b[n] = 0;
+        gui_log(b);
+        n = append(b, 0, "       ");
+        n = append_num(b, n, (uint64_t)ata_sectors());
+        n = append(b, n, " sectors, ");
+        n = append_num(b, n, (uint64_t)ata_sectors() * 512 / 1024 / 1024);
+        n = append(b, n, " MiB, lba28 read only");
+        b[n] = 0;
+        gui_log(b);
+    } else {
+        gui_log("ata  : primary master empty");
+    }
+    if (qfs_mounted()) {
+        int n = append(b, 0, "qfs  : ");
+        n = append(b, n, qfs_backend() == QFS_ATA ? "ata disk" : "limine module");
+        n = append(b, n, ", ");
+        n = append_num(b, n, (uint64_t)qfs_files());
+        n = append(b, n, " files, ");
+        n = append_num(b, n, (uint64_t)qfs_total_sectors() * 512 / 1024);
+        n = append(b, n, " KiB");
+        b[n] = 0;
+        gui_log(b);
+    } else {
+        gui_log("qfs  : not mounted");
+    }
+}
+
+static void cmd_ls(void) {
+    if (!qfs_mounted()) {
+        gui_log("ls: no filesystem mounted (no disk, no module)");
+        return;
+    }
+    gui_log(qfs_backend() == QFS_ATA ? "qfs on ata disk, /"
+                                     : "qfs on limine module, /");
+    char b[72];
+    for (int i = 0; i < 128; i++) {
+        struct qfs_entry *e = qfs_at(i);
+        if (!e) {
+            continue;
+        }
+        int n = 0;
+        for (int k = 0; k < 30 && e->name[k]; k++) {
+            b[n++] = e->name[k];
+        }
+        while (n < 32) {
+            b[n++] = ' ';
+        }
+        n = append_num(b, n, (uint64_t)e->size);
+        n = append(b, n, " B");
+        b[n] = 0;
+        gui_log(b);
+    }
+}
+
+static void cmd_cat(const char *name) {
+    struct qfs_entry *e = qfs_find(name);
+    if (!e) {
+        gui_log("cat: no such file");
+        return;
+    }
+    static uint8_t buf[4096];
+    int n = qfs_read_range(e, 0, buf, sizeof(buf));
+    if (n < 0) {
+        gui_log("cat: read error");
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        gui_capture((char)buf[i]);
+    }
+    if (n == 0 || buf[n - 1] != '\n') {
+        gui_capture('\n');
+    }
+    mark_win(1);
+}
+
 static void console_exec(void) {
     g_input[g_input_len] = 0;
     gui_log("qk> ");
@@ -516,18 +605,57 @@ static void console_exec(void) {
     if (g_input_len == 0) {
         return;
     }
-    if (str_eq2(g_input, "help")) {
-        gui_log("help  info  tasks  clear  spin  user  halt");
+    char *arg = arg_of(g_input);
+    if (word_eq(g_input, "help")) {
+        gui_log("help  info  tasks  disk  ls  cat  run  clear  spin  user  halt");
         gui_log("  info   kernel summary");
         gui_log("  tasks  task list with states");
+        gui_log("  disk   ata drive + qfs filesystem state");
+        gui_log("  ls     list files in qfs root");
+        gui_log("  cat F  dump a file (up to 4 KiB)");
+        gui_log("  run F  load an ELF64 from qfs, run it as ring3 task");
         gui_log("  spin   spawn a cpu-burning kernel thread");
-        gui_log("  user   spawn a ring3 program (syscall write/exit)");
-    } else if (str_eq2(g_input, "info")) {
+        gui_log("  user   spawn the built-in ring3 program");
+    } else if (word_eq(g_input, "info")) {
         gui_log("kernel  Quiddre Kernel 0.2 (Basis)");
         gui_log("arch    x86_64 long mode, own page tables, own tss");
         gui_log("mode    ring0 kernel threads + ring3 user tasks");
+        gui_log("fs      qfs1, 512 B sectors, 128 file table");
         gui_log("screen  1280x800x32, kernel-drawn, ps/2 mouse on irq12");
-    } else if (str_eq2(g_input, "pkts")) {
+    } else if (word_eq(g_input, "disk")) {
+        cmd_disk();
+    } else if (word_eq(g_input, "ls")) {
+        cmd_ls();
+    } else if (word_eq(g_input, "cat")) {
+        if (!arg) {
+            gui_log("usage: cat FILE");
+        } else {
+            cmd_cat(arg);
+        }
+    } else if (word_eq(g_input, "run")) {
+        if (!arg) {
+            gui_log("usage: run FILE");
+        } else if (!qfs_mounted()) {
+            gui_log("run: no filesystem mounted");
+        } else {
+            char b[56];
+            int n = append(b, 0, "run ");
+            n = append(b, n, arg);
+            b[n] = 0;
+            gui_log(b);
+            int t = elf_run(arg);
+            if (t < 0) {
+                gui_log("run: failed, diagnostics on serial");
+            } else {
+                char c[48];
+                int m = append(c, 0, "task ");
+                m = append_num(c, m, (uint64_t)t);
+                m = append(c, m, " queued, ring3");
+                c[m] = 0;
+                gui_log(c);
+            }
+        }
+    } else if (word_eq(g_input, "pkts")) {
         uint8_t p3[3];
         mouse_last(p3);
         char b[64];
@@ -544,20 +672,20 @@ static void console_exec(void) {
         b[n] = 0;
         gui_log("qk> pkts");
         gui_log(b);
-    } else if (str_eq2(g_input, "tasks")) {
+    } else if (word_eq(g_input, "tasks")) {
         cmd_tasks();
-    } else if (str_eq2(g_input, "clear")) {
+    } else if (word_eq(g_input, "clear")) {
         gui_clear_log();
-    } else if (str_eq2(g_input, "halt")) {
+    } else if (word_eq(g_input, "halt")) {
         gui_log("halt requested");
         cpu_cli();
         for (;;) {
             cpu_halt();
         }
-    } else if (str_eq2(g_input, "spin")) {
+    } else if (word_eq(g_input, "spin")) {
         gui_log("spawning kernel thread 'spin' (burns cpu, shows preemption)");
         sched_spawn("spin", gui_spin_entry);
-    } else if (str_eq2(g_input, "user")) {
+    } else if (word_eq(g_input, "user")) {
         gui_log("spawning ring3 task, it will write through int 0x80");
         proc_spawn_user("ring3", 0);
     } else {
