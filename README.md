@@ -171,6 +171,13 @@ tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 
 Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF 装载钩子），不把 Linux 内核塞进来。
 
+## 第十一批：ring3 画布
+
+- 系统调用 15 `sys_surface(w,h)`：给调用者分一块最多 384 KiB 的像素内存，映射在 `0x7000000`，页表项带 `PTE_OWN`，任务退出自动回收。
+- 新增窗口 `App (ring3 surface)`：把这块内存逐点贴到屏幕上，用户程序自己决定画什么。
+- `paint.qe`：ring3 演示，写流动彩色方块 + 滚动亮条；截图见 `build/s5-28-paint.png`。
+- 图形合成器与 shell 仍在内核，下一批再搬。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

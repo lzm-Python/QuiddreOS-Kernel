@@ -20,6 +20,7 @@ long sys_register(const char *name, int fd) { return sc6(11, (long)name, fd, 0);
 long sys_connect(const char *name) { return sc6(12, (long)name, 0, 0); }
 long sys_set_nonblock(int fd, int on) { return sc6(13, fd, on, 0); }
 void sys_sleep(int ms) { sc6(14, ms, 0, 0); }
+long sys_surface(int w, int h) { return sc6(15, w, h, 0); }
 
 size_t strlen(const char *s) {
     size_t n = 0;

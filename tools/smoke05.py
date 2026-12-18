@@ -152,6 +152,12 @@ def main():
             cmd("ls", 1.0)
             shot("s5-25-svc-q.ppm")
 
+        if steps in ("paint", "all"):
+            cmd("run paint.qe", 2.5)
+            shot("s5-28-paint.ppm")
+            time.sleep(1.0)
+            shot("s5-29-paint.ppm")
+
         if steps in ("mouse", "all"):
             cmd("ms moused.qe", 2.0)
             mon("mouse_move 40 24", 0.25)

@@ -28,7 +28,7 @@ UCFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector -f
            -Wall -Wextra -O2 -nostdlib -Iboot/usr/c
 UCDIR    := build/uc
 UC_OBJS  := $(UCDIR)/crt0.o $(UCDIR)/libc.o
-UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli fsd
+UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli fsd paint
 UC_QES   := $(patsubst %,$(UCDIR)/%.qe,$(UC_PROGS))
 
 $(UCDIR)/crt0.o: boot/usr/c/crt0.S

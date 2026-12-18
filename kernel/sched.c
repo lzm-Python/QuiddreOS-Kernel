@@ -11,7 +11,7 @@
  * 好处是没有第二套上下文切换机制要对齐，坏处是任务退出不能 free 自己的栈。
  */
 
-#define MAX_TASKS   12
+#define MAX_TASKS   SCHED_TASKS
 #define SLICE_TICKS 12
 #define KSTACK_SIZE 16384
 

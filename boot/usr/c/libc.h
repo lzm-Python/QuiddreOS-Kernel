@@ -20,6 +20,7 @@ long sys_register(const char *name, int fd);
 long sys_connect(const char *name);
 long sys_set_nonblock(int fd, int on);
 void sys_sleep(int ms);
+long sys_surface(int w, int h);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);

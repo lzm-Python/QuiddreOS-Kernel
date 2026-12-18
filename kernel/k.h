@@ -170,6 +170,16 @@ extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回�
 extern void proc_leave(void);
 
 /* ata.c - primary master, LBA28, read only */
+#define SCHED_TASKS 12
+
+/* surface.c：给 ring3 的画布 */
+int surface_create(int tid, int w, int h);
+uint32_t *surface_row(int tid, int y, int *w_out);
+int surface_size(int tid, int *w, int *h);
+int surface_first(void);
+void surface_drop(int tid);
+uint64_t surface_va(void);
+
 /* fsrpc.c：文件服务（ATA + QFS 现在住在 ring3 的 fsd.qe 里） */
 int fs_service_start(const void *ramdisk, uint64_t ramdisk_len);
 int fs_ready(void);

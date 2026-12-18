@@ -11,7 +11,7 @@
 
 #define MAX_LINES 30
 #define LINE_COLS 76
-#define MAX_WINS  3
+#define MAX_WINS  4
 #define TITLE_H   24
 
 /* 配色（0xRRGGBB，实际打包交给 fb_color 按帧缓冲掩码处理） */
@@ -51,13 +51,15 @@ struct win {
 static void draw_system_body(int x, int y, int w, int h);
 static void draw_console_body(int x, int y, int w, int h);
 static void draw_tasks_body(int x, int y, int w, int h);
+static void draw_app_body(int x, int y, int w, int h);
 
 static struct win g_wins[MAX_WINS] = {
     { 60,  70, 430, 236, "System",  C_ACCENT, draw_system_body },
     { 520, 70, 700, 430, "Console", C_ACCENT, draw_console_body },
     { 60, 336, 430, 226, "Tasks",   C_OK,     draw_tasks_body },
+    { 820, 520, 420, 220, "App (ring3 surface)", C_OK, draw_app_body },
 };
-static int g_order[MAX_WINS] = { 0, 1, 2 }; /* 底 -> 顶 */
+static int g_order[MAX_WINS] = { 0, 1, 2, 3 }; /* 底 -> 顶 */
 static int g_focus = 1;
 static int g_drag = -1;
 static int g_drag_dx, g_drag_dy;
@@ -338,6 +340,40 @@ static void draw_console_body(int x, int y, int w, int h) {
     if ((timer_ticks() / 500) & 1) {
         gfx_rect(ix, py, 8, 14, col(C_ACCENT));
     }
+}
+
+/* 一块 ring3 画布贴到窗口里：像素是用户程序自己写的，内核只搬 */
+static void draw_app_body(int x, int y, int w, int h) {
+    gfx_rect(x, y, w, h, col(0x0C1220));
+    int tid = surface_first();
+    if (tid < 0) {
+        gfx_text(x + 12, y + 12, "no ring3 surface yet", col(C_DIM));
+        gfx_text(x + 12, y + 30, "run paint.qe", col(C_DIM));
+        return;
+    }
+    int sw = 0, sh = 0;
+    surface_size(tid, &sw, &sh);
+    int dw = sw < w - 16 ? sw : w - 16;
+    int dh = sh < h - 16 ? sh : h - 16;
+    for (int row = 0; row < dh; row++) {
+        int ww = 0;
+        uint32_t *p = surface_row(tid, row, &ww);
+        if (!p) {
+            break;
+        }
+        for (int cx = 0; cx < dw; cx++) {
+            gfx_pixel(x + 8 + cx, y + 8 + row, p[cx]);
+        }
+    }
+    char b[40];
+    int n = append(b, 0, "surface ");
+    n = append_num(b, n, (uint64_t)sw);
+    n = append(b, n, "x");
+    n = append_num(b, n, (uint64_t)sh);
+    n = append(b, n, " of task ");
+    n = append_num(b, n, (uint64_t)tid);
+    b[n] = 0;
+    gfx_text(x + 8, y + h - 16, b, col(C_DIM));
 }
 
 static void draw_botbar(void) {
@@ -833,6 +869,9 @@ void gui_task(void) {
 
         mouse_sink_drain();
         mouse_poll();
+        if (surface_first() >= 0) {
+            mark_win(3); /* 画布每帧都可能变，整窗重贴 */
+        }
 
         /* 顶栏的 up / sw 每秒变一次，任务表状态也一直在跳，一秒补刷一次相关区域 */
         uint64_t now = timer_ticks();
@@ -853,7 +892,7 @@ void gui_init(void) {
     gfx_init();
     gui_clear_log();
     gui_log("[boot] graphics online, kernel-drawn desktop");
-    gui_log("[boot] three windows, taskbar and mouse all live in the kernel");
+    gui_log("[boot] four windows: ring3 programs can paint into their own surface");
     gui_log("qk> type help, drag a window by its title bar");
     fb_text_on(0);
     mark_full();
