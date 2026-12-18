@@ -2,7 +2,7 @@
 
 Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，只借鉴其分层思路。
 
-当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST，并且已经能降权到 ring3 再收回来。
+当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST、抢占式多任务，并且内核自己画出了桌面。
 
 ## 0.2 已具备
 
@@ -16,7 +16,10 @@ Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，
 - TSS 与 IST：双重错误走 IST1（16 KiB）、NMI 走 IST2（8 KiB），崩溃不再三重故障复位
 - **ring3 与系统调用**：用户代码页 0x400000、栈页 0x7ff000，PTE 全链带 U 位；IDT 0x80 为 DPL3 中断门；`write` / `exit` 两个调用；进出各用独立栈（TSS.rsp0 临时切到 16 KiB syscall 栈）
 - 用户态异常隔离：CPL3 触发 #GP / #PF 只杀用户程序并回 shell，不 panic、不重启
-- 内置极简 shell：`help` / `info` / `vmm` / `probe` / `ist` / `user` / `userbad` / `clear` / `halt` / `fault`
+- **抢占式调度**：12 个任务槽、每任务 16 KiB 内核栈、12 ms 时间片，定时器 IRQ / `int 0x81` 自愿让出 / 系统调用返回全走同一条中断帧切换路径
+- **内核自带桌面**：1280x800x32 帧缓冲、三个可拖动窗口（System / Console / Tasks）、底栏任务条、PS/2 鼠标（IRQ12）、8x16 字体、脏矩形重绘（拖窗口不整屏刷）
+- 控制台窗口：`help` / `info` / `tasks` / `clear` / `spin` / `user` / `halt`，可直接现场起 ring3 任务或 CPU 忙循环任务，验证抢占
+- 内置极简 shell（无帧缓冲时的退路）：`help` / `info` / `vmm` / `probe` / `ist` / `user` / `userbad` / `clear` / `halt` / `fault`
 
 ## 构建
 
@@ -29,6 +32,7 @@ sh tools/fetch-limine.sh   # 首次拉取 Limine 引导器与头文件
 make iso      # 生成 qk.iso（BIOS+UEFI 可引导）
 make run      # QEMU 无界面启动，串口直接打到终端
 python3 tools/smoke03.py user  # 自动验：ring3 → int 0x80 write/exit → 回内核，再验 CPL3 越权被拦
+python3 tools/smoke04.py all   # 自动验：桌面 → 控制台命令 → 起 ring3 任务 → 鼠标 → 抢占
 python3 tools/smoke02.py vmm   # 自动验：页表接管 + 恒等映射消失
 python3 tools/smoke02.py ist   # 自动验：双重错误被 IST 接住
 make run-gui  # QEMU 带窗口启动，可看帧缓冲
@@ -51,7 +55,11 @@ kernel/main.c    入口、启动顺序、内置 shell
 kernel/gdt.c     全局描述符表与 TSS/IST
 kernel/idt.c     IDT、PIC 重映射、IRQ 分发、双重错误兜底
 kernel/isr.asm   中断桩（含错误码变体）、描述符加载、自有内核栈、入口切换
-kernel/proc.c    ring3 用户程序、系统调用分发、任务收尾
+kernel/proc.c    ring3 用户程序、系统调用分发、任务收尾、用户任务投放
+kernel/sched.c   抢占式调度器（中断帧切换 / 睡眠 / 退出）
+kernel/gfx.c     绘图基元（带裁剪区）
+kernel/gui.c     桌面、窗口、任务栏、控制台
+kernel/mouse.c   PS/2 鼠标
 kernel/pmm.c     物理页位图分配器
 kernel/vmm.c     自建四级页表（HHDM + 内核映像）
 kernel/fb.c      帧缓冲文字终端
@@ -63,6 +71,7 @@ tools/genfont.py 从 TTF 生成 8x16 位图字体头
 tools/smoke.py   QEMU 冒烟测试（0.1）
 tools/smoke02.py QEMU 冒烟测试（0.2 第一批：vmm / ist）
 tools/smoke03.py QEMU 冒烟测试（0.2 第二批：ring3 / syscall）
+tools/smoke04.py QEMU 冒烟测试（0.2 第三批：桌面 / 鼠标 / 调度）
 tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 ```
 
@@ -73,8 +82,8 @@ tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 | 版本 | 目标 |
 |---|---|
 | 0.1 | 可引导骨架：串口、帧缓冲、中断、物理内存、panic |
-| 0.2 | 虚拟内存、内核线程与 ring3 进程、上下文切换、调度 |
-| 0.3 | 微内核闭环：同步 IPC + 事件、init 服务、用户态串口驱动，内核不再直接碰硬件 |
+| 0.2 | 虚拟内存、内核线程与 ring3 进程、上下文切换、调度、自带桌面 |
+| 0.3 | 每任务独立地址空间、窗口内容裁剪、微内核闭环：同步 IPC + 事件、init 服务、用户态串口驱动，内核不再直接碰硬件 |
 | 0.4 | 只读文件系统服务、ELF 加载器、BL 编译器接管一个内核模块 |
 
 内核边界从 0.1 就固定：内核只做**调度、IPC、内存、中断转发**四件事，驱动与文件系统一律 ring3 服务。这是后面加宏内核变体、加异构、加 Linux 兼容层都不需要推倒重来的前提。

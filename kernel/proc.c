@@ -122,17 +122,73 @@ void proc_run_user(int probe_priv) {
     kprintf("[user] pages unmapped and freed, cr3 untouched: %p\n", (void *)read_cr3());
 }
 
+/* 调度器起来以后，用户程序不再是"借 ring0 跑一趟"，而是真任务：
+ * 退出和被杀都交给 sched_exit，换栈离开，不会回到任何内核调用点。 */
 void proc_kill(const char *why) {
     kprintf("\n[user] killed: %s\n", why);
-    kprintf("[user] ring0 recovered without touching the scheduler (there is none yet)\n");
+    if (sched_on()) {
+        sched_exit();
+    }
     gdt_set_rsp0((uint64_t)kstack_top);
     proc_leave();
 }
 
 void proc_exit(int code) {
     kprintf("\n[user] exit(%d) accepted, ring3 is gone\n", code);
+    if (sched_on()) {
+        sched_exit();
+    }
     gdt_set_rsp0((uint64_t)kstack_top);
     proc_leave();
+}
+
+/* 调度模式下的用户任务：每个 slot 一个 4 MiB 的地址窗口
+ *   代码 = base, 消息 = base+0x800, 栈 = base+0x3ff000, rsp 从 base+0x400000 往下 */
+int proc_spawn_user(const char *name, int slot) {
+    uint64_t base = USER_CODE + (uint64_t)slot * 0x400000ull;
+    uint64_t code_va = base;
+    uint64_t stack_va = base + 0x3ff000ull;
+    uint64_t stack_top = stack_va + 0x1000ull;
+
+    uint64_t code_phys = pmm_alloc_page();
+    uint64_t stack_phys = pmm_alloc_page();
+    if (code_phys == 0 || stack_phys == 0) {
+        kprintf("[user] out of memory, cannot build address space for %s\n", name);
+        if (code_phys) { pmm_free_page(code_phys); }
+        if (stack_phys) { pmm_free_page(stack_phys); }
+        return -1;
+    }
+    zero_page(code_phys);
+    zero_page(stack_phys);
+
+    uint8_t *dst = (uint8_t *)(code_phys + hhdm_offset());
+    for (unsigned i = 0; i < sizeof(g_code); i++) {
+        g_code[i] = 0;
+    }
+    int n = build_program(g_code, code_va + MSG_OFFSET, (uint32_t)(sizeof(g_msg) - 1), 0);
+    for (unsigned i = 0; i < sizeof(g_msg) - 1; i++) {
+        g_code[MSG_OFFSET + i] = (uint8_t)g_msg[i];
+    }
+    for (int i = 0; i < 4096; i++) {
+        dst[i] = g_code[i];
+    }
+    for (int i = 0; i < 4096; i++) {
+        ((uint8_t *)(stack_phys + hhdm_offset()))[i] = 0;
+    }
+
+    vmm_map_user(code_va, code_phys);
+    vmm_map_user(stack_va, stack_phys);
+
+    kprintf("[user] %s: code %p <- phys %p, %d bytes\n", name, (void *)code_va, (void *)code_phys, n);
+    kprintf("[user] %s: stack %p <- phys %p, top %p\n", name, (void *)stack_va, (void *)stack_phys, (void *)stack_top);
+
+    int t = sched_spawn_user(name, code_va, stack_top);
+    if (t < 0) {
+        kprintf("[user] no free task slot for %s\n", name);
+        return -1;
+    }
+    kprintf("[user] %s: task %d queued, cs=0x2b ss=0x33\n", name, t);
+    return t;
 }
 
 void syscall_dispatch(struct regs *r) {

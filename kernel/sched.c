@@ -1,0 +1,264 @@
+#include "k.h"
+#include "io.h"
+
+/*
+ * QK 0.2 第三批：抢占式多任务
+ *
+ * 设计取舍：只有一条切换路径 —— 中断帧。定时器 IRQ、内核自愿让出（int 0x81）、
+ * 用户系统调用返回前，全都经由 struct regs 帧，sched_switch_from() 把当前帧的
+ * 指针存进任务块，再把下一个任务保存的帧指针送进 switch_to()，由它把 rsp 一换
+ * 直接跳 isr_return，走和普通中断返回一模一样的收尾（弹寄存器 + iretq）。
+ * 好处是没有第二套上下文切换机制要对齐，坏处是任务退出不能 free 自己的栈。
+ */
+
+#define MAX_TASKS   12
+#define SLICE_TICKS 12
+#define KSTACK_SIZE 16384
+
+enum { T_FREE = 0, T_RUNNABLE, T_SLEEPING, T_DEAD };
+
+struct task {
+    uint64_t rsp;
+    uint64_t kstack_top;
+    char name[16];
+    int state;
+    int slice;
+    uint64_t wake;
+    void (*entry)(void);
+    int user;
+};
+
+static struct task g_tasks[MAX_TASKS];
+static int g_current = -1;
+static uint8_t g_stacks[MAX_TASKS][KSTACK_SIZE] __attribute__((aligned(16)));
+static uint64_t g_switches;
+static int g_on;
+static uint64_t g_idle_ticks;
+
+extern void switch_to(uint64_t rsp) __attribute__((noreturn));
+
+const char *sched_state_name(int st) {
+    switch (st) {
+    case T_RUNNABLE: return "ready";
+    case T_SLEEPING: return "sleep";
+    case T_DEAD:     return "dead";
+    default:         return "free";
+    }
+}
+
+int sched_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (g_tasks[i].state == T_RUNNABLE || g_tasks[i].state == T_SLEEPING) {
+            n++;
+        }
+    }
+    return n;
+}
+
+int sched_current(void) {
+    return g_current;
+}
+
+const char *sched_name(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return "-";
+    }
+    return g_tasks[i].name;
+}
+
+int sched_state(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return T_FREE;
+    }
+    return g_tasks[i].state;
+}
+
+int sched_on(void) {
+    return g_on;
+}
+
+uint64_t sched_switches(void) {
+    return g_switches;
+}
+
+uint64_t sched_idle_ticks(void) {
+    return g_idle_ticks;
+}
+
+/* 在任务自己的内核栈顶上伪造一帧，让 isr_return iretq 进去 */
+static void task_prime(struct task *t) {
+    struct regs *r = (struct regs *)(t->kstack_top - sizeof(struct regs));
+    uint8_t *p = (uint8_t *)r;
+    for (unsigned i = 0; i < sizeof(struct regs); i++) {
+        p[i] = 0;
+    }
+    r->rip = (uint64_t)t->entry;
+    r->cs = t->user ? 0x2B : 0x08;
+    r->rflags = 0x202;
+    r->ss = t->user ? 0x33 : 0x10;
+    /* 内核线程从帧后面接着用栈；用户线程的 rsp 由建映时指定 */
+    r->rsp = t->user ? (uint64_t)t->entry /* 占位，create 时覆盖 */ : (t->kstack_top - 16);
+    t->rsp = (uint64_t)r;
+    t->slice = SLICE_TICKS;
+}
+
+int sched_spawn(const char *name, void (*entry)(void)) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &g_tasks[i];
+        if (t->state != T_FREE) {
+            continue;
+        }
+        t->state = T_RUNNABLE;
+        t->user = 0;
+        t->entry = entry;
+        t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
+        t->wake = 0;
+        int k = 0;
+        while (name[k] && k < 15) {
+            t->name[k] = name[k];
+            k++;
+        }
+        t->name[k] = 0;
+        task_prime(t);
+        return i;
+    }
+    return -1;
+}
+
+/* 用户任务：帧里的 rip/rsp 指向用户地址，cs/ss 用 ring3 选择子 */
+int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &g_tasks[i];
+        if (t->state != T_FREE) {
+            continue;
+        }
+        t->state = T_RUNNABLE;
+        t->user = 1;
+        t->entry = (void (*)(void))user_entry;
+        t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
+        t->wake = 0;
+        int k = 0;
+        while (name[k] && k < 15) {
+            t->name[k] = name[k];
+            k++;
+        }
+        t->name[k] = 0;
+        task_prime(t);
+        ((struct regs *)(t->rsp))->rsp = user_stack;
+        return i;
+    }
+    return -1;
+}
+
+/* 由中断上下文调用：保存现场，挑下一个，换栈 */
+void sched_switch_from(struct regs *r) {
+    if (g_current < 0) {
+        return;
+    }
+    struct task *cur = &g_tasks[g_current];
+    cur->rsp = (uint64_t)r; /* 无论睡眠还是让出，这一帧才是下次该回到的地方 */
+
+    uint64_t now = timer_ticks();
+    int next = -1;
+    for (int i = 1; i <= MAX_TASKS; i++) {
+        int k = (g_current + i) % MAX_TASKS;
+        struct task *t = &g_tasks[k];
+        if (t->state == T_SLEEPING && now >= t->wake) {
+            t->state = T_RUNNABLE;
+        }
+        if (t->state == T_RUNNABLE) {
+            next = k;
+            break;
+        }
+        if (t->state == T_DEAD && k != g_current) {
+            /* 栈不回收：它可能还被自己压着，等真正有进程回收器再说 */
+        }
+    }
+    if (next < 0 || next == g_current) {
+        cur->slice = SLICE_TICKS;
+        if (cur->state != T_RUNNABLE) {
+            /* 全场都在睡：自己已经在中断里（IF 是关的），必须开中断并停一下，
+             * 让定时器把时间推进，否则死循环里 tick 永远不动，谁也醒不来。 */
+            __asm__ volatile("sti; hlt" : : : "memory");
+        }
+        return;
+    }
+
+    struct task *nxt = &g_tasks[next];
+    nxt->slice = SLICE_TICKS;
+    g_current = next;
+    g_switches++;
+    gdt_set_rsp0(nxt->kstack_top);
+    switch_to(nxt->rsp);
+}
+
+/* 每个时钟中断进来 */
+void sched_tick(struct regs *r) {
+    if (g_current < 0) {
+        return;
+    }
+    struct task *cur = &g_tasks[g_current];
+    if (cur->state == T_RUNNABLE) {
+        if (cur->slice > 0) {
+            cur->slice--;
+        }
+        if (cur->slice == 0) {
+            sched_switch_from(r);
+        }
+    } else {
+        sched_switch_from(r);
+    }
+}
+
+/* 内核自愿让出：走 0x81 门，保证和定时器抢占是同一条返回路径 */
+void sched_yield(void) {
+    __asm__ volatile("int $0x81" : : : "memory");
+}
+
+void sched_sleep(uint64_t ms) {
+    if (g_current < 0) {
+        return;
+    }
+    struct task *cur = &g_tasks[g_current];
+    cur->wake = timer_ticks() + ms;
+    cur->state = T_SLEEPING;
+    sched_yield();
+}
+
+void sched_exit(void) {
+    if (g_current < 0) {
+        return;
+    }
+    g_tasks[g_current].state = T_DEAD;
+    for (;;) {
+        cpu_sti();   /* 系统调用门是中断门，IF 被清了，这里必须还回去 */
+        sched_yield();
+        cpu_halt();
+    }
+}
+
+/* 开机时调用：把 kmain 这条执行流登记成 0 号任务。
+ * 它没有伪造帧，因为它只会被切走，切走的那一刻 sched_switch_from 会自然存下 rsp。 */
+void sched_boot(void) {
+    struct task *t = &g_tasks[0];
+    t->state = T_RUNNABLE;
+    t->user = 0;
+    t->entry = 0;
+    t->kstack_top = (uint64_t)kstack_top;
+    t->slice = SLICE_TICKS;
+    const char *n = "boot";
+    int i = 0;
+    while (n[i]) { t->name[i] = n[i]; i++; }
+    t->name[i] = 0;
+    g_current = 0;
+    g_on = 1;
+    gdt_set_rsp0(t->kstack_top);
+}
+
+void sched_idle(void) {
+    while (1) {
+        g_idle_ticks++;
+        sched_sleep(10);
+    }
+}

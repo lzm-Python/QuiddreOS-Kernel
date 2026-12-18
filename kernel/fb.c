@@ -15,6 +15,7 @@ static uint32_t *g_px;
 static uint64_t g_pitch_px, g_cols, g_rows;
 static uint64_t g_cur_x, g_cur_y;
 static int g_ready;
+static int g_text_on = 1; /* GUI 起来以后文字终端让位，输出改投 gui 的日志环 */
 #define FB_MARGIN_X 8
 #define FB_MARGIN_Y FONT_H
 
@@ -92,6 +93,10 @@ void fb_putc(char c) {
     if (!g_ready) {
         return;
     }
+    if (!g_text_on) {
+        gui_capture(c); /* 串口照旧由 kputc 走，屏幕交给窗口 */
+        return;
+    }
     if (c == '\n') {
         g_cur_x = 0;
         g_cur_y++;
@@ -132,6 +137,25 @@ int fb_phys_range(uint64_t *start, uint64_t *len) {
     *start = (uint64_t)g_fb->address;
     *len = (uint64_t)g_fb->pitch * g_fb->height;
     return 1;
+}
+
+void fb_text_on(int on) {
+    g_text_on = on ? 1 : 0;
+}
+
+int fb_text_enabled(void) {
+    return g_text_on;
+}
+
+void fb_get_screen(uint32_t **px, uint64_t *w, uint64_t *h, uint64_t *pitch_px) {
+    if (px) { *px = g_px; }
+    if (w) { *w = g_fb ? g_fb->width : 0; }
+    if (h) { *h = g_fb ? g_fb->height : 0; }
+    if (pitch_px) { *pitch_px = g_pitch_px; }
+}
+
+uint32_t fb_color(uint8_t r, uint8_t g, uint8_t b) {
+    return pack(r, g, b);
 }
 
 void fb_init(void) {

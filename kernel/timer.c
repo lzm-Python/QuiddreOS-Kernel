@@ -7,8 +7,8 @@
 static volatile uint64_t g_ticks;
 
 static void timer_irq(struct regs *r) {
-    (void)r;
     g_ticks++;
+    sched_tick(r); /* 时间片到点就在这里换栈 */
 }
 
 void timer_init(void) {

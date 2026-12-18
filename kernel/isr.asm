@@ -112,6 +112,8 @@ ISR_NOERR v
 
 ; 系统调用门：用户态 int 0x80 从这里进来
 ISR_NOERR 128
+; 内核自愿让出门：只有 ring0 会 int 0x81
+ISR_NOERR 129
 
 ; ---------------------------------------------
 ; 进 ring3 / 回 ring0
@@ -134,6 +136,13 @@ proc_enter:
     push qword 0x2B         ; cs（GDT 第 5 项，RPL3）
     push rdi                ; rip
     iretq
+
+; switch_to(saved_rsp)：调度器换栈的唯一出口
+;   进去以后不再返回本函数，而是直接跑到 isr_return 收尾
+global switch_to
+switch_to:
+    mov rsp, rdi
+    jmp isr_return
 
 global proc_leave
 proc_leave:
@@ -167,6 +176,9 @@ isr_common:
     cld
     mov rdi, rsp
     call isr_dispatch
+
+global isr_return
+isr_return:
 
     pop rax
     pop rbx

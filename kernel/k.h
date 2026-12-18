@@ -13,6 +13,8 @@ void serial_init(void);
 void serial_putc(char c);
 void serial_write(const char *s);
 
+struct regs;
+
 /* fb.c */
 void fb_init(void);
 void fb_putc(char c);
@@ -20,6 +22,67 @@ void fb_write(const char *s);
 void fb_clear(void);
 int fb_ready(void);
 int fb_phys_range(uint64_t *start, uint64_t *len);
+void fb_text_on(int on);
+int fb_text_enabled(void);
+void fb_get_screen(uint32_t **px, uint64_t *w, uint64_t *h, uint64_t *pitch_px);
+uint32_t fb_color(uint8_t r, uint8_t g, uint8_t b);
+
+/* gfx.c */
+int gfx_ready(void);
+void gfx_init(void);
+void gfx_clip_set(int x, int y, int w, int h);
+void gfx_clip_reset(void);
+uint64_t gfx_width(void);
+uint64_t gfx_height(void);
+void gfx_pixel(int x, int y, uint32_t c);
+void gfx_rect(int x, int y, int w, int h, uint32_t c);
+void gfx_frame(int x, int y, int w, int h, uint32_t c);
+void gfx_hline(int x, int y, int w, uint32_t c);
+void gfx_vline(int x, int y, int h, uint32_t c);
+void gfx_char(int x, int y, char ch, uint32_t c);
+void gfx_text(int x, int y, const char *s, uint32_t c);
+void gfx_text_n(int x, int y, const char *s, int n, uint32_t c);
+void gfx_text_scale(int x, int y, const char *s, uint32_t c, int sc);
+int gfx_text_width(const char *s);
+void gfx_vgradient(int x, int y, int w, int h, uint32_t top, uint32_t bottom);
+void gfx_cursor(int x, int y);
+
+/* mouse.c */
+void mouse_init(void);
+int mouse_x(void);
+int mouse_y(void);
+int mouse_buttons(void);
+int mouse_packets(void);
+int mouse_bad(void);
+void mouse_last(uint8_t out[3]);
+void mouse_set(int x, int y);
+
+/* gui.c */
+void gui_init(void);
+void gui_task(void);
+void gui_spin_entry(void);
+void gui_capture(char c);
+void gui_log(const char *s);
+
+/* sched.c */
+int sched_on(void);
+void sched_boot(void);
+int sched_spawn(const char *name, void (*entry)(void));
+int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack);
+void sched_tick(struct regs *r);
+void sched_switch_from(struct regs *r);
+void sched_yield(void);
+void sched_sleep(uint64_t ms);
+void sched_exit(void) __attribute__((noreturn));
+void sched_idle(void) __attribute__((noreturn));
+uint64_t sched_switches(void);
+uint64_t sched_idle_ticks(void);
+int sched_count(void);
+int sched_current(void);
+const char *sched_name(int i);
+int sched_state(int i);
+const char *sched_state_name(int st);
+extern void switch_to(uint64_t rsp) __attribute__((noreturn));
 
 /* format.c */
 void kputc(char c);
@@ -81,6 +144,7 @@ void proc_run_user(int probe_priv);
 void proc_exit(int code) __attribute__((noreturn));
 void proc_kill(const char *why) __attribute__((noreturn));
 void syscall_dispatch(struct regs *r);
+int proc_spawn_user(const char *name, int slot);
 extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回来，别标 noreturn */
 extern void proc_leave(void);
 

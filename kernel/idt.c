@@ -34,6 +34,7 @@ extern void isr36(void); extern void isr37(void); extern void isr38(void); exter
 extern void isr40(void); extern void isr41(void); extern void isr42(void); extern void isr43(void);
 extern void isr44(void); extern void isr45(void); extern void isr46(void); extern void isr47(void);
 extern void isr128(void);
+extern void isr129(void);
 
 static void *const g_stubs[48] = {
     (void *)isr0,  (void *)isr1,  (void *)isr2,  (void *)isr3,
@@ -123,6 +124,10 @@ void isr_dispatch(struct regs *r) {
         syscall_dispatch(r);
         return;
     }
+    if (vec == 129) {
+        sched_switch_from(r); /* 自愿让出，落地在调度器里 */
+        return;
+    }
     if (vec < 32) {
         /* 从 CPL3 进来的异常不是内核 bug，是用户程序犯规：杀掉它，回 shell */
         if (r->cs == 0x2B) {
@@ -143,13 +148,14 @@ void isr_dispatch(struct regs *r) {
     }
     if (vec >= 32 && vec < 48) {
         int irq = (int)(vec - 32);
-        if (g_hooks[irq]) {
-            g_hooks[irq](r);
-        }
+        /* EOI 必须在钩子之前发：调度器可能在里面换栈离开，永远不回来 */
         if (irq >= 8) {
             outb(0xA0, 0x20);
         }
         outb(0x20, 0x20);
+        if (g_hooks[irq]) {
+            g_hooks[irq](r);
+        }
     }
 }
 
@@ -165,6 +171,7 @@ void idt_init(void) {
     set_gate(18, g_stubs[18], 1); /* machine check shares the DF stack */
     /* 0x80 是唯一对 CPL3 开放的门：DPL=3 的 64 位中断门 */
     set_gate_attr(128, (void *)isr128, 0, 0xEE);
+    set_gate(129, (void *)isr129, 0); /* 0x81：ring0 自愿让出 */
     g_idtr.limit = sizeof(g_idt) - 1;
     g_idtr.base = (uint64_t)&g_idt[0];
     pic_remap();
