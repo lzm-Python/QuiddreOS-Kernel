@@ -12,8 +12,12 @@
 #define MAX_FD 8
 #define FD_BASE 3
 
+enum { FK_FILE = 0, FK_PIPE_R = 1, FK_PIPE_W = 2 };
+
 struct kfile {
     int used;
+    int kind;
+    struct pipe *p;      /* 管道两端：指向 pipe.c 里的对象 */
     int writing;
     char name[40];
     struct qfs_entry *e; /* 读模式：指向表项 */
@@ -28,9 +32,18 @@ static struct kfile g_fd[MAX_FD];
 void kfile_init(void) {
     for (int i = 0; i < MAX_FD; i++) {
         g_fd[i].used = 0;
+        g_fd[i].kind = FK_FILE;
+        g_fd[i].p = 0;
         g_fd[i].buf = 0;
         g_fd[i].pos = g_fd[i].len = g_fd[i].cap = 0;
     }
+}
+
+static struct kfile *at(int fd);
+
+int kfile_kind(int fd) {
+    struct kfile *f = at(fd);
+    return f ? f->kind : -1;
 }
 
 static struct kfile *at(int fd) {
@@ -72,6 +85,8 @@ int kfile_open(const char *name, int writing) {
     }
     struct kfile *f = &g_fd[slot];
     f->used = 1;
+    f->kind = FK_FILE;
+    f->p = 0;
     f->writing = writing ? 1 : 0;
     f->pos = 0;
     f->len = 0;
@@ -83,9 +98,39 @@ int kfile_open(const char *name, int writing) {
     return slot + FD_BASE;
 }
 
+/* 把一个管道端点挂成 fd，给 pipe() 系统调用用 */
+int kfile_attach_pipe(struct pipe *p, int writing) {
+    for (int i = 0; i < MAX_FD; i++) {
+        if (!g_fd[i].used) {
+            struct kfile *f = &g_fd[i];
+            f->used = 1;
+            f->kind = writing ? FK_PIPE_W : FK_PIPE_R;
+            f->p = p;
+            f->writing = 0;
+            f->e = 0;
+            f->pos = f->len = f->cap = 0;
+            f->buf = 0;
+            name_copy(f->name, writing ? "pipe-w" : "pipe-r");
+            if (writing) {
+                pipe_add_writer(p);
+            } else {
+                pipe_add_reader(p);
+            }
+            return i + FD_BASE;
+        }
+    }
+    return -1;
+}
+
 int kfile_read(int fd, void *dst, uint32_t len) {
     struct kfile *f = at(fd);
-    if (!f || f->writing || !f->e) {
+    if (!f) {
+        return -1;
+    }
+    if (f->kind == FK_PIPE_R) {
+        return pipe_read(f->p, dst, len);
+    }
+    if (f->writing || !f->e) {
         return -1;
     }
     int got = qfs_read_range(f->e, f->pos, dst, len);
@@ -97,7 +142,13 @@ int kfile_read(int fd, void *dst, uint32_t len) {
 
 int kfile_write(int fd, const void *src, uint32_t len) {
     struct kfile *f = at(fd);
-    if (!f || !f->writing) {
+    if (!f) {
+        return -1;
+    }
+    if (f->kind == FK_PIPE_W) {
+        return pipe_write(f->p, src, len);
+    }
+    if (!f->writing) {
         return -1;
     }
     if (f->len + len > f->cap) {
@@ -132,6 +183,12 @@ int kfile_close(int fd) {
         return -1;
     }
     int rc = 0;
+    if (f->kind == FK_PIPE_R || f->kind == FK_PIPE_W) {
+        pipe_close_end(f->p, f->kind == FK_PIPE_W);
+        f->used = 0;
+        f->p = 0;
+        return 0;
+    }
     if (f->writing) {
         rc = qfs_write_file(f->name, f->buf ? f->buf : (const void *)"", f->len, 0);
         kprintf("[fs] close %s, %lu bytes -> %s\n", f->name,

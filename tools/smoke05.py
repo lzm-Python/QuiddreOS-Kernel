@@ -116,9 +116,24 @@ def main():
             shot("s5-16-write-ls.ppm")
             cmd("cat t2.txt", 1.2)
             shot("s5-17-write-cat.ppm")
-            cmd("mkfs", 1.5)
-            cmd("ls", 1.0)
-            shot("s5-18-mkfs.ppm")
+
+
+        if steps in ("ipc", "all"):
+            cmd("run ipc.qe", 4.0)
+            shot("s5-19-ipc.ppm")
+            cmd("tasks", 1.0)
+            shot("s5-20-ipc-tasks.ppm")
+
+        if steps in ("kbd", "all"):
+            cmd("run kbtest.qe", 1.5)
+            for ch in "abc":
+                key(ch)
+                time.sleep(0.25)
+            time.sleep(0.6)
+            shot("s5-21-kbd.ppm")
+            key("q")
+            time.sleep(1.2)
+            shot("s5-22-kbd-out.ppm")
 
         if steps in ("preempt", "all"):
             cmd("run spin.qe", 2.5)
@@ -129,6 +144,12 @@ def main():
                 mon("mouse_move 9 -6", 0.05)
             time.sleep(0.6)
             shot("s5-9-spin-mouse.ppm")
+
+        # mkfs 会清掉整块盘，必须放在最后，否则后面的用例找不到文件
+        if steps in ("wipe", "all"):
+            cmd("mkfs", 1.5)
+            cmd("ls", 1.0)
+            shot("s5-18-mkfs.ppm")
 
         time.sleep(0.5)
         print("--- serial tail ---")

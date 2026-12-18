@@ -331,6 +331,8 @@ void kmain_main(void) {
     keyboard_init();
     fs_boot();
     kfile_init();
+    pipe_init();
+    shm_init();
 
     kprintf("\n[boot] interrupts on\n");
     cpu_sti();

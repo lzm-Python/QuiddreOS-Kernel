@@ -757,7 +757,7 @@ void gui_task(void) {
     uint64_t last_tick = timer_ticks();
     while (1) {
         int c;
-        while ((c = keyboard_getchar()) >= 0) {
+        while (keyboard_owner() == 0 && (c = keyboard_getchar()) >= 0) {
             if (c == '\n') {
                 console_exec();
                 g_input_len = 0;

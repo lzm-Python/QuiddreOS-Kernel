@@ -126,6 +126,9 @@ void proc_run_user(int probe_priv) {
  * 退出和被杀都交给 sched_exit，换栈离开，不会回到任何内核调用点。 */
 void proc_kill(const char *why) {
     kprintf("\n[user] killed: %s\n", why);
+    if (keyboard_owner() != 0) {
+        keyboard_set_owner(0); /* 死掉的任务不能把键盘带走 */
+    }
     if (sched_on()) {
         sched_exit();
     }
@@ -135,6 +138,9 @@ void proc_kill(const char *why) {
 
 void proc_exit(int code) {
     kprintf("\n[user] exit(%d) accepted, ring3 is gone\n", code);
+    if (keyboard_owner() != 0) {
+        keyboard_set_owner(0);
+    }
     if (sched_on()) {
         sched_exit();
     }
@@ -218,13 +224,42 @@ static int user_mem_out(uint64_t uva, const void *src, uint32_t len) {
     return 0;
 }
 
+/* 系统调用里睡一觉：把返回地址退回 int 0x80 那条指令，让出 CPU。
+ * 被调度回来时用户态会重新执行这条 int 0x80，等于"再调一次"，内核这边不用
+ * 保存任何中间状态。 */
+static void block_retry(struct regs *r) {
+    r->rip -= 2; /* CD 80 */
+    sched_switch_from(r);
+}
+
 void syscall_dispatch(struct regs *r) {
     switch (r->rax) {
-    case 0: { /* read(fd, buf, len)：fd 0 = 键盘还没有，先返回 0 */
+    case 0: { /* read(fd, buf, len)：fd 0 是键盘，fd>=3 是文件或管道 */
         int fd = (int)r->rdi;
         uint64_t len = r->rdx;
         if (len > 4096) {
             len = 4096;
+        }
+        if (len == 0) {
+            r->rax = 0;
+            return;
+        }
+        if (fd == 0) {
+            /* 谁读键盘，键盘就归谁：GUI 控制台在这一回合不碰输入 */
+            keyboard_set_owner(sched_current() + 1);
+            int c = keyboard_getchar();
+            if (c < 0) {
+                block_retry(r);
+                return;
+            }
+            keyboard_set_owner(0);
+            unsigned char ch = (unsigned char)c;
+            if (user_mem_out(r->rsi, &ch, 1) != 0) {
+                r->rax = (uint64_t)-1;
+                return;
+            }
+            r->rax = 1;
+            return;
         }
         if (fd < 3) {
             r->rax = 0;
@@ -235,9 +270,19 @@ void syscall_dispatch(struct regs *r) {
             r->rax = (uint64_t)-1;
             return;
         }
+        int is_pipe = kfile_kind(fd) == 1;
         int got = kfile_read(fd, tmp, (uint32_t)len);
+        if (is_pipe && got == 0) {
+            /* 管道暂时没数据：睡一觉再来，别在用户态空转 */
+            kfree(tmp);
+            block_retry(r);
+            return;
+        }
         if (got > 0 && user_mem_out(r->rsi, tmp, (uint32_t)got) != 0) {
             got = -1;
+        }
+        if (got < 0) {
+            got = 0; /* 管道 EOF 对用户就是 0 字节 */
         }
         kfree(tmp);
         r->rax = (uint64_t)(int64_t)got;
@@ -275,9 +320,16 @@ void syscall_dispatch(struct regs *r) {
                 r->rax = (uint64_t)-1;
                 return;
             }
+            int is_pipe = kfile_kind((int)r->rdi) == 2;
             int rc = user_mem(r->rsi, tmp, (uint32_t)len);
             if (rc == 0) {
                 rc = kfile_write((int)r->rdi, tmp, (uint32_t)len);
+            }
+            if (is_pipe && rc == 0) {
+                /* 缓冲满了：睡一觉，容量总会腾出来 */
+                kfree(tmp);
+                block_retry(r);
+                return;
             }
             kfree(tmp);
             r->rax = (uint64_t)(int64_t)rc;
@@ -300,6 +352,47 @@ void syscall_dispatch(struct regs *r) {
             done++;
         }
         r->rax = done;
+        return;
+    }
+    case 6: { /* pipe(int fds[2]) */
+        struct pipe *p = pipe_create();
+        if (!p) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        int rf = kfile_attach_pipe(p, 0);
+        int wf = kfile_attach_pipe(p, 1);
+        if (rf < 0 || wf < 0) {
+            pipe_close_end(p, 0);
+            pipe_close_end(p, 1);
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        int pair[2];
+        pair[0] = rf;
+        pair[1] = wf;
+        if (user_mem_out(r->rdi, pair, sizeof(pair)) != 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        kprintf("[ipc] pipe created: read fd=%d write fd=%d\n", rf, wf);
+        r->rax = 0;
+        return;
+    }
+    case 7: { /* shm(key, pages) -> 用户地址 */
+        uint64_t va = shm_attach((int)r->rdi, (uint32_t)r->rsi);
+        r->rax = va;
+        return;
+    }
+    case 8: { /* spawn(path) -> 任务号 */
+        char name[40];
+        if (user_str(r->rdi, name, sizeof(name)) <= 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        int t = elf_run(name);
+        kprintf("[ipc] spawn %s -> task %d\n", name, t);
+        r->rax = (uint64_t)(int64_t)t;
         return;
     }
     case 2: /* exit(code) */

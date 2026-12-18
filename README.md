@@ -40,6 +40,16 @@ Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，
 - 控制台新命令：`write FILE TEXT`、`mkfs`
 - 验证：`tools/smoke06.py` 同一块盘开两次机，`t1.txt` 682 B 跨重启仍在、内容一致
 
+## 0.2 第六批（IPC 与用户态输入）
+
+- **键盘归用户**：`keyboard_set_owner()`，用户任务 `read(0, …)` 时接管输入，退出时归还
+- **系统调用里阻塞**：`block_retry()` 把 `rip` 退回 `int 0x80` 再让出 CPU，唤醒后用户态自动重试
+- **管道** `pipe.c`：8 条 × 4 KiB 环缓冲，读写引用计数，写端全关时读端拿到 EOF
+- **共享内存** `shm.c`：按 key 命名，同一批物理页在多个地址空间挂到 `0x4000000`
+- **spawn**：`spawn(path)` 直接复用 ELF 加载器给新程序开地址空间
+- 新系统调用：6 pipe / 7 shm / 8 spawn；`read(0)` 从键盘取字节并阻塞
+- 用户程序：`ipc.qe` + `ipc-child.qe`（管道 + shm + spawn 三条路一起验）、`kbtest.qe`（键盘阻塞读）
+
 ## 构建
 
 依赖：clang、ld.lld、nasm、xorriso、qemu-system-x86_64（Debian/Ubuntu 一条命令装齐）

@@ -9,6 +9,9 @@ long sys_read(int fd, void *buf, size_t len);
 long sys_open(const char *path, int flags);
 long sys_close(int fd);
 long sys_unlink(const char *path);
+long sys_pipe(int fds[2]);
+void *sys_shm(int key, int pages);
+long sys_spawn(const char *path);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);

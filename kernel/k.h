@@ -167,11 +167,27 @@ int ata_read(uint32_t lba, uint32_t count, void *out);
 int ata_write(uint32_t lba, uint32_t count, const void *src);
 int ata_flush(void);
 
+/* pipe.c */
+struct pipe;
+void pipe_init(void);
+struct pipe *pipe_create(void);
+void pipe_add_reader(struct pipe *p);
+void pipe_add_writer(struct pipe *p);
+void pipe_close_end(struct pipe *p, int writing);
+int pipe_read(struct pipe *p, void *dst, uint32_t len);
+int pipe_write(struct pipe *p, const void *src, uint32_t len);
+
+/* shm.c */
+void shm_init(void);
+uint64_t shm_attach(int key, uint32_t pages);
+
 /* file.c */
 void kfile_init(void);
 int kfile_open(const char *name, int writing);
 int kfile_read(int fd, void *dst, uint32_t len);
 int kfile_write(int fd, const void *src, uint32_t len);
+int kfile_attach_pipe(struct pipe *p, int writing);
+int kfile_kind(int fd);
 int kfile_close(int fd);
 int kfile_unlink(const char *name);
 int user_str(uint64_t uva, char *dst, int max);
@@ -221,6 +237,8 @@ uint64_t timer_ticks(void);
 /* keyboard.c */
 void keyboard_init(void);
 int keyboard_getchar(void);
+void keyboard_set_owner(int tid);
+int keyboard_owner(void);
 
 /* panic.c */
 void panic(const char *fmt, ...) __attribute__((noreturn));
