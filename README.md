@@ -178,6 +178,13 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - `paint.qe`：ring3 演示，写流动彩色方块 + 滚动亮条；截图见 `build/s5-28-paint.png`。
 - 图形合成器与 shell 仍在内核，下一批再搬。
 
+## 第十二批：整块屏幕交给 ring3
+
+- 系统调用 16 `sys_screen_map(&info)`：帧缓冲 1000 页映射到 `0x8000000`，一个进程独占；17 `sys_screen_release()` 归还。
+- 控制台命令 `wm`：挂起内核绘制，跑 `wm.qe`；它退出后内核自动收回并整屏重绘。
+- `wm.qe`：ring3 窗口管理器，自带 5×7 字库，画顶栏 / 窗口 / 帧计数器 / 进度条 / 任务栏。截图 `build/s5-30-wm.png`。
+- 坑：`fb_phys_range()` 给的是 HHDM 虚拟地址，填页表前必须减去 `hhdm_offset()`，否则是 `err=0xf` 保留位缺页。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

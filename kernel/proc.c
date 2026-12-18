@@ -409,6 +409,13 @@ void syscall_dispatch(struct regs *r) {
     case 15: /* surface(w, h)：把一块像素内存映射到 0x7000000 */
         r->rax = (uint64_t)(int64_t)surface_create((int)sched_current(), (int)r->rdi, (int)r->rsi);
         return;
+    case 16: /* screen_map(info)：帧缓冲整段映射到 0x8000000 */
+        r->rax = (uint64_t)screen_map((int)sched_current(), r->rdi);
+        return;
+    case 17: /* screen_release() */
+        screen_release((int)sched_current());
+        r->rax = 0;
+        return;
     case 13: /* set_nonblock(fd, on) */
         r->rax = (uint64_t)(int64_t)kfile_set_nonblock((int)r->rdi, (int)r->rsi);
         return;

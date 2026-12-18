@@ -64,6 +64,8 @@ void mouse_set(int x, int y);
 /* gui.c */
 void gui_init(void);
 void gui_task(void);
+int gui_suspended(void);
+void gui_suspend(int on);
 void gui_spin_entry(void);
 void gui_capture(char c);
 void gui_log(const char *s);
@@ -171,6 +173,14 @@ extern void proc_leave(void);
 
 /* ata.c - primary master, LBA28, read only */
 #define SCHED_TASKS 12
+
+/* screen.c：整块屏幕交给 ring3 */
+long screen_map(int tid, uint64_t info_uva);
+int screen_owner(void);
+uint64_t screen_va(void);
+uint64_t screen_phys(void);
+int screen_pages(void);
+void screen_release(int tid);
 
 /* surface.c：给 ring3 的画布 */
 int surface_create(int tid, int w, int h);

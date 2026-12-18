@@ -62,6 +62,7 @@ static struct win g_wins[MAX_WINS] = {
 static int g_order[MAX_WINS] = { 0, 1, 2, 3 }; /* 底 -> 顶 */
 static int g_focus = 1;
 static int g_drag = -1;
+static int g_suspend; /* 整块屏幕交给 ring3 的时候，内核一帧都不画 */
 static int g_drag_dx, g_drag_dy;
 
 /* 脏矩形：只重画变过的地方，拖窗口时不必整屏刷 */
@@ -376,6 +377,15 @@ static void draw_app_body(int x, int y, int w, int h) {
     gfx_text(x + 8, y + h - 16, b, col(C_DIM));
 }
 
+int gui_suspended(void) { return g_suspend; }
+
+void gui_suspend(int on) {
+    g_suspend = on ? 1 : 0;
+    if (!g_suspend) {
+        mark_full();
+    }
+}
+
 static void draw_botbar(void) {
     uint64_t w = gfx_width(), h = gfx_height();
     int y = (int)h - BOTBAR_H;
@@ -410,6 +420,9 @@ static void draw_botbar(void) {
 }
 
 static void paint(void) {
+    if (g_suspend) {
+        return;
+    }
     if (!g_dirty.on) {
         return;
     }
@@ -686,6 +699,24 @@ static void console_exec(void) {
         } else {
             cmd_cat(arg);
         }
+    } else if (word_eq(g_input, "wm")) {
+        if (screen_owner() >= 0) {
+            gui_log("wm: screen already owned by a ring3 process");
+        } else {
+            gui_suspend(1);
+            int t = elf_run("wm.qe");
+            if (t < 0) {
+                gui_suspend(0);
+                gui_log("wm: failed, kernel keeps the screen");
+            } else {
+                char b[64];
+                int n = append(b, 0, "wm: kernel painting suspended, task ");
+                n = append_num(b, n, (uint64_t)t);
+                n = append(b, n, " owns 0x8000000");
+                b[n] = 0;
+                gui_log(b);
+            }
+        }
     } else if (word_eq(g_input, "run")) {
         if (!arg) {
             gui_log("usage: run FILE");
@@ -847,6 +878,18 @@ void gui_spin_entry(void) {
 void gui_task(void) {
     uint64_t last_tick = timer_ticks();
     while (1) {
+        if (g_suspend) {
+            int o = screen_owner();
+            int st = sched_state(o);
+            if (o < 0 || st == 0 || st == 4) {
+                screen_release(o);
+                gui_suspend(0);
+                gui_log("wm: ring3 window manager gone, kernel painting back");
+            } else {
+                sched_sleep(10);
+                continue;
+            }
+        }
         int c;
         while (keyboard_owner() == 0 && (c = keyboard_getchar()) >= 0) {
             if (c == '\n') {
@@ -893,6 +936,7 @@ void gui_init(void) {
     gui_clear_log();
     gui_log("[boot] graphics online, kernel-drawn desktop");
     gui_log("[boot] four windows: ring3 programs can paint into their own surface");
+    gui_log("[boot] type wm to hand the whole screen to wm.qe");
     gui_log("qk> type help, drag a window by its title bar");
     fb_text_on(0);
     mark_full();

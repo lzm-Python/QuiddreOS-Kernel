@@ -21,6 +21,8 @@ long sys_connect(const char *name);
 long sys_set_nonblock(int fd, int on);
 void sys_sleep(int ms);
 long sys_surface(int w, int h);
+long sys_screen_map(void *info);
+long sys_screen_release(void);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);
