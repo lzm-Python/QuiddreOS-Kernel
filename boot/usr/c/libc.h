@@ -14,6 +14,10 @@ void *sys_shm(int key, int pages);
 long sys_spawn(const char *path, int inherit_fd);
 long sys_sendfd(int pipe_fd, int fd);
 long sys_recvfd(int pipe_fd);
+long sys_register(const char *name, int fd);
+long sys_connect(const char *name);
+long sys_set_nonblock(int fd, int on);
+void sys_sleep(int ms);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);

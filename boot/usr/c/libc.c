@@ -16,6 +16,10 @@ void *sys_shm(int key, int pages) { return (void *)sc6(7, key, pages, 0); }
 long sys_spawn(const char *path, int inherit_fd) { return sc6(8, (long)path, inherit_fd, 0); }
 long sys_sendfd(int pipe_fd, int fd) { return sc6(9, pipe_fd, fd, 0); }
 long sys_recvfd(int pipe_fd) { return sc6(10, pipe_fd, 0, 0); }
+long sys_register(const char *name, int fd) { return sc6(11, (long)name, fd, 0); }
+long sys_connect(const char *name) { return sc6(12, (long)name, 0, 0); }
+long sys_set_nonblock(int fd, int on) { return sc6(13, fd, on, 0); }
+void sys_sleep(int ms) { sc6(14, ms, 0, 0); }
 
 size_t strlen(const char *s) {
     size_t n = 0;

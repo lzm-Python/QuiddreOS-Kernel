@@ -140,6 +140,18 @@ def main():
             cmd("tasks", 1.2)
             shot("s5-23-block.ppm")
 
+        if steps in ("svc", "all"):
+            cmd("svc kbdsvc.qe", 2.5)
+            for ch in "ab":
+                key(ch)
+                time.sleep(0.3)
+            time.sleep(0.8)
+            shot("s5-24-svc.ppm")
+            key("q")
+            time.sleep(1.2)
+            cmd("ls", 1.0)
+            shot("s5-25-svc-q.ppm")
+
         if steps in ("preempt", "all"):
             cmd("run spin.qe", 2.5)
             shot("s5-7-spin-run.ppm")

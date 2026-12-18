@@ -125,6 +125,17 @@ tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 
 字体由 `tools/genfont.py` 在构建时生成（`kernel/font8x16.h`），不随仓库携带第三方字体二进制。
 
+## 0.2 第八批：服务注册表与第一个 ring3 驱动
+
+- 服务注册表 `kfile_register / kfile_connect`，系统调用 11 / 12，按名字找端点而不是记 fd 号。
+- 键盘驱动下沉：内核只转发原始扫描码，`kbdsvc.qe` 在 ring3 做 Shift 与字符映射，
+  `kbcli.qe` 用 `svc_connect("kbd")` 取字符流；控制台 `svc FILE` 启动并交出键盘。
+- 系统调用 13 `set_nonblock`、14 `sleep`；`sched_sleep_from()` 不走重试路径。
+- 任务槽回收（死槽复用）+ `vmm_destroy_space()` 按 `PTE_OWN` 软件位回收用户页与页表。
+- 修掉内核管道无写者导致驱动秒退、`all` 跑完槽位耗尽两个 bug。
+
+详见 `docs/QK-0.2-第八批.md`。
+
 ## 路线
 
 | 版本 | 目标 |

@@ -616,6 +616,7 @@ static void console_exec(void) {
         gui_log("  run F  load an ELF64 from qfs, run it as ring3 task");
         gui_log("  write F TEXT  create/overwrite a file with TEXT");
         gui_log("  mkfs   wipe the ata disk and format a fresh qfs1");
+        gui_log("  svc F  run F with the raw keyboard scancode pipe as fd 3");
         gui_log("  spin   spawn a cpu-burning kernel thread");
         gui_log("  user   spawn the built-in ring3 program");
     } else if (word_eq(g_input, "info")) {
@@ -691,6 +692,24 @@ static void console_exec(void) {
             m = append_num(b, m, (uint64_t)(int64_t)rc);
             b[m] = 0;
             gui_log(b);
+        }
+    } else if (word_eq(g_input, "svc")) {
+        if (!arg) {
+            gui_log("usage: svc FILE   (start a user-space driver with the keyboard)");
+        } else {
+            int t = elf_run(arg);
+            if (t < 0) {
+                gui_log("svc: load failed, diagnostics on serial");
+            } else {
+                int fd = kfile_give_pipe(keyboard_to_pipe(), 0, t);
+                char b[64];
+                int m = append(b, 0, "svc task ");
+                m = append_num(b, m, (uint64_t)t);
+                m = append(b, m, " owns kbd as fd ");
+                m = append_num(b, m, (uint64_t)fd);
+                b[m] = 0;
+                gui_log(b);
+            }
         }
     } else if (word_eq(g_input, "mkfs")) {
         if (qfs_backend() != QFS_ATA) {

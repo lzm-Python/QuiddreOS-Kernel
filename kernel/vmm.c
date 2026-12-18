@@ -20,6 +20,7 @@ extern char __kernel_end[];
 #define PTE_W     (1ull << 1)
 #define PTE_U     (1ull << 2)
 #define PTE_PS    (1ull << 7)
+#define PTE_OWN   (1ull << 9)   /* 软件位：这一页是内核替用户分配的，退出时要还 */
 #define PTE_ADDR  0x000ffffffffff000ull
 
 static uint64_t g_hhdm;
@@ -64,7 +65,7 @@ static void map_page(uint64_t *pml4, uint64_t virt, uint64_t phys, uint64_t flag
 static uint64_t next_level_user(uint64_t *entry) {
     if ((*entry & PTE_P) == 0) {
         uint64_t phys = alloc_table();
-        *entry = phys | PTE_P | PTE_W | PTE_U;
+        *entry = phys | PTE_P | PTE_W | PTE_U | PTE_OWN;
     } else {
         *entry |= PTE_U;
     }
@@ -235,7 +236,61 @@ void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys) {
     uint64_t *pdpt = at(next_level_user(&pml4[(virt >> 39) & 511]));
     uint64_t *pd = at(next_level_user(&pdpt[(virt >> 30) & 511]));
     uint64_t *pt = at(next_level_user(&pd[(virt >> 21) & 511]));
+    pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U | PTE_OWN;
+}
+
+/* 共享内存那种"别人的页"，映射时不能打 OWN，否则退出时把别人的页还给分配器 */
+void vmm_map_user_shared(uint64_t pml4_phys, uint64_t virt, uint64_t phys) {
+    uint64_t *pml4 = at(pml4_phys);
+    uint64_t *pdpt = at(next_level_user(&pml4[(virt >> 39) & 511]));
+    uint64_t *pd = at(next_level_user(&pdpt[(virt >> 30) & 511]));
+    uint64_t *pt = at(next_level_user(&pd[(virt >> 21) & 511]));
     pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U;
+}
+
+/* 进程退出：把它自己那套用户页和页表全还回去（OWN 位说了算） */
+void vmm_destroy_space(uint64_t pml4_phys) {
+    if (!pml4_phys || pml4_phys == g_pml4_phys) {
+        return;
+    }
+    uint64_t *pml4 = at(pml4_phys);
+    for (int i = 0; i < 256; i++) { /* 只扫用户半边，内核映射共享，不许动 */
+        uint64_t pe = pml4[i];
+        if ((pe & PTE_P) == 0 || (pe & PTE_PS)) {
+            continue;
+        }
+        uint64_t *pdpt = at(pe & PTE_ADDR);
+        for (int j = 0; j < 512; j++) {
+            uint64_t pde1 = pdpt[j];
+            if ((pde1 & PTE_P) == 0 || (pde1 & PTE_PS)) {
+                continue;
+            }
+            uint64_t *pd = at(pde1 & PTE_ADDR);
+            for (int k = 0; k < 512; k++) {
+                uint64_t pde2 = pd[k];
+                if ((pde2 & PTE_P) == 0 || (pde2 & PTE_PS)) {
+                    continue;
+                }
+                uint64_t *pt = at(pde2 & PTE_ADDR);
+                for (int m = 0; m < 512; m++) {
+                    uint64_t pte = pt[m];
+                    if ((pte & PTE_P) && (pte & PTE_OWN)) {
+                        pmm_free_page(pte & PTE_ADDR);
+                    }
+                }
+                if (pde2 & PTE_OWN) {
+                    pmm_free_page(pde2 & PTE_ADDR);
+                }
+            }
+            if (pde1 & PTE_OWN) {
+                pmm_free_page(pde1 & PTE_ADDR);
+            }
+        }
+        if (pe & PTE_OWN) {
+            pmm_free_page(pe & PTE_ADDR);
+        }
+    }
+    pmm_free_page(pml4_phys);
 }
 
 uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt) {

@@ -149,11 +149,27 @@ uint64_t sched_cr3(int i) {
 }
 
 int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack) {
+    int slot = -1;
     for (int i = 0; i < MAX_TASKS; i++) {
-        struct task *t = &g_tasks[i];
-        if (t->state != T_FREE) {
-            continue;
+        if (g_tasks[i].state == T_FREE) {
+            slot = i;
+            break;
         }
+    }
+    if (slot < 0) {
+        for (int i = 0; i < MAX_TASKS; i++) { /* 死掉的槽位收回来继续用 */
+            if (g_tasks[i].state == T_DEAD && i != g_current) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    if (slot < 0) {
+        return -1;
+    }
+    {
+        int i = slot;
+        struct task *t = &g_tasks[i];
         t->state = T_RUNNABLE;
         t->user = 1;
         t->cr3 = 0;
@@ -265,6 +281,18 @@ void sched_block_from(struct regs *r, uint64_t chan) {
     sched_switch_from(r);
 }
 
+/* 系统调用里睡 ms 毫秒：直接把任务标成睡眠再让出，回来就是"睡完了"，
+ * 不需要 rip-2 那套重试（这次系统调用已经算完成）。 */
+void sched_sleep_from(struct regs *r, uint64_t ms) {
+    if (g_current < 0) {
+        return;
+    }
+    struct task *cur = &g_tasks[g_current];
+    cur->wake = timer_ticks() + ms;
+    cur->state = T_SLEEPING;
+    sched_switch_from(r);
+}
+
 /* 唤醒所有阻塞在这个通道上的任务，返回叫醒几个 */
 int sched_wake(uint64_t chan) {
     int n = 0;
@@ -304,6 +332,10 @@ int sched_blocked(int i) {
 void sched_exit(void) {
     if (g_current < 0) {
         return;
+    }
+    if (g_tasks[g_current].cr3) {
+        vmm_destroy_space(g_tasks[g_current].cr3);
+        g_tasks[g_current].cr3 = 0;
     }
     g_tasks[g_current].state = T_DEAD;
     for (;;) {

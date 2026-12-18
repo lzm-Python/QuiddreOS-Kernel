@@ -47,6 +47,8 @@ struct pipe *pipe_create(void) {
     return 0;
 }
 
+int pipe_readers(struct pipe *p) { return p ? p->readers : 0; }
+
 void pipe_add_reader(struct pipe *p) {
     if (p) {
         p->readers++;

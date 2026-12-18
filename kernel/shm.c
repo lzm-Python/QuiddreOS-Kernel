@@ -84,7 +84,7 @@ uint64_t shm_attach(int key, uint32_t pages) {
     for (uint32_t p = 0; p < s->pages; p++) {
         uint64_t va = SHM_BASE + (uint64_t)p * 4096;
         if (vmm_user_phys_at(pml4, va) == 0) {
-            vmm_map_user_at(pml4, va, s->phys[p]);
+            vmm_map_user_shared(pml4, va, s->phys[p]);
         }
     }
     kprintf("[shm] key %d attached at %p, %lu pages (%lu KiB)\n",

@@ -275,6 +275,11 @@ void syscall_dispatch(struct regs *r) {
         int is_pipe = kfile_kind(fd) == 1;
         int got = kfile_read(fd, tmp, (uint32_t)len);
         if (is_pipe && got == 0) {
+            if (kfile_nonblock(fd)) {
+                kfree(tmp);
+                r->rax = 0; /* 非阻塞：没数据就直说 */
+                return;
+            }
             /* 暂时没数据：挂到这条管道的等待队列上，有写入时被叫醒 */
             kfree(tmp);
             block_retry(r, (uint64_t)kfile_pipe(fd));
@@ -399,6 +404,31 @@ void syscall_dispatch(struct regs *r) {
         }
         kprintf("[ipc] spawn %s -> task %d (inherit fd %d)\n", name, t, fd);
         r->rax = (uint64_t)(int64_t)t;
+        return;
+    }
+    case 13: /* set_nonblock(fd, on) */
+        r->rax = (uint64_t)(int64_t)kfile_set_nonblock((int)r->rdi, (int)r->rsi);
+        return;
+    case 14: /* sleep(ms) */
+        r->rax = 0;
+        sched_sleep_from(r, r->rdi);
+        return;
+    case 11: { /* svc_register(name, fd)：把端点挂到名字上 */
+        char name[24];
+        if (user_str(r->rdi, name, sizeof(name)) <= 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        r->rax = (uint64_t)(int64_t)kfile_register(name, (int)r->rsi);
+        return;
+    }
+    case 12: { /* svc_connect(name) -> fd */
+        char name[24];
+        if (user_str(r->rdi, name, sizeof(name)) <= 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        r->rax = (uint64_t)(int64_t)kfile_connect(name);
         return;
     }
     case 9: { /* sendfd(pipe_write_fd, fd)：把句柄塞给对面 */

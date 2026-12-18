@@ -27,6 +27,7 @@ struct kfile {
     uint32_t len;
     uint32_t cap;
     uint8_t *buf;        /* 写模式：堆缓冲 */
+    int nonblock;        /* 非阻塞：管道空就立刻返回 0，不睡 */
 };
 
 /* 每个任务一张 fd 表：句柄不再天然全局共享，要传就得显式 send/recv */
@@ -40,6 +41,19 @@ struct pass_slot {
 };
 
 static struct pass_slot g_pass[PASS_SLOTS];
+
+/* 服务注册表：名字 -> 一个句柄（管道的一端）。服务端把自己的端点交进来，
+ * 客户端按名字 connect 时复制一份到自己表里。 */
+#define SVC_SLOTS 8
+#define SVC_NAME  24
+
+struct svc {
+    int used;
+    char name[SVC_NAME];
+    struct kfile h;
+};
+
+static struct svc g_svc[SVC_SLOTS];
 
 void kfile_init(void) {
     for (int t = 0; t < FD_TASKS; t++) {
@@ -55,6 +69,10 @@ void kfile_init(void) {
         g_pass[i].used = 0;
         g_pass[i].p = 0;
     }
+    for (int i = 0; i < SVC_SLOTS; i++) {
+        g_svc[i].used = 0;
+        g_svc[i].name[0] = 0;
+    }
 }
 
 static int cur_tid(void) {
@@ -67,6 +85,20 @@ static struct kfile *at(int fd);
 struct pipe *kfile_pipe(int fd) {
     struct kfile *f = at(fd);
     return f ? f->p : 0;
+}
+
+int kfile_set_nonblock(int fd, int on) {
+    struct kfile *f = at(fd);
+    if (!f) {
+        return -1;
+    }
+    f->nonblock = on ? 1 : 0;
+    return 0;
+}
+
+int kfile_nonblock(int fd) {
+    struct kfile *f = at(fd);
+    return f ? f->nonblock : 0;
 }
 
 int kfile_kind(int fd) {
@@ -344,6 +376,113 @@ int kfile_recv(int pipe_fd) {
         g_pass[i].p = 0;
         kprintf("[ipc] recvfd: got a handle as fd %d\n", slot + FD_BASE);
         return slot + FD_BASE;
+    }
+    return -1;
+}
+
+int name_is(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a != *b) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+/* 注册服务：句柄从调用者表里搬进注册表（所有权转移，不减引用计数） */
+int kfile_register(const char *name, int fd) {
+    struct kfile *src = at(fd);
+    if (!src || !name || !name[0]) {
+        return -1;
+    }
+    struct svc *slot = 0;
+    for (int i = 0; i < SVC_SLOTS; i++) {
+        if (g_svc[i].used && name_is(g_svc[i].name, name)) {
+            slot = &g_svc[i]; /* 同名覆盖，方便服务重启 */
+            break;
+        }
+        if (!g_svc[i].used && !slot) {
+            slot = &g_svc[i];
+        }
+    }
+    if (!slot) {
+        return -2;
+    }
+    slot->used = 1;
+    int k = 0;
+    for (; name[k] && k < SVC_NAME - 1; k++) {
+        slot->name[k] = name[k];
+    }
+    slot->name[k] = 0;
+    slot->h = *src;
+    slot->h.used = 1;
+    src->used = 0;
+    src->p = 0;
+    src->buf = 0;
+    src->len = src->cap = src->pos = 0;
+    kprintf("[svc] register \"%s\" from fd %d\n", slot->name, fd);
+    return 0;
+}
+
+/* 按名字连接：复制一个端点进当前任务的表 */
+int kfile_connect(const char *name) {
+    struct svc *slot = 0;
+    for (int i = 0; i < SVC_SLOTS; i++) {
+        if (g_svc[i].used && name_is(g_svc[i].name, name)) {
+            slot = &g_svc[i];
+            break;
+        }
+    }
+    if (!slot) {
+        return -1;
+    }
+    int t = cur_tid();
+    int s = slot_free(t);
+    if (s < 0) {
+        return -2;
+    }
+    g_fd[t][s] = slot->h;
+    g_fd[t][s].used = 1;
+    if (slot->h.kind == FK_PIPE_R) {
+        pipe_add_reader(slot->h.p);
+    } else if (slot->h.kind == FK_PIPE_W) {
+        pipe_add_writer(slot->h.p);
+    }
+    kprintf("[svc] connect \"%s\" -> fd %d\n", name, s + FD_BASE);
+    return s + FD_BASE;
+}
+
+/* 内核把一条自己的管道交给某个任务（fd 3），给驱动进程当入口用 */
+int kfile_give_pipe(struct pipe *p, int writing, int to_tid) {
+    if (!p || to_tid < 0 || to_tid >= FD_TASKS) {
+        return -1;
+    }
+    struct kfile *dst = &g_fd[to_tid][0];
+    if (dst->used) {
+        return -1;
+    }
+    for (int i = 0; i < MAX_FD; i++) {
+        dst = &g_fd[to_tid][i];
+        if (dst->used) {
+            continue;
+        }
+        dst->used = 1;
+        dst->kind = writing ? FK_PIPE_W : FK_PIPE_R;
+        dst->p = p;
+        dst->writing = 0;
+        dst->e = 0;
+        dst->pos = dst->len = dst->cap = 0;
+        dst->buf = 0;
+        name_copy(dst->name, writing ? "kpipe-w" : "kpipe-r");
+        if (writing) {
+            pipe_add_writer(p);
+        } else {
+            pipe_add_reader(p);
+        }
+        kprintf("[svc] kernel pipe handed to task %d as fd %d\n", to_tid, i + FD_BASE);
+        return i + FD_BASE;
     }
     return -1;
 }
