@@ -94,6 +94,32 @@ def main():
             cmd("tasks", 1.0)
             shot("s5-6-tasks.ppm")
 
+        if steps in ("demand", "all"):
+            cmd("dmesg", 0.8) if False else None
+            cmd("run fault.qe", 2.5)
+            shot("s5-10-fault.ppm")
+            cmd("tasks", 1.0)
+            shot("s5-11-fault-tasks.ppm")
+
+        if steps in ("fsw", "all"):
+            cmd("run fsw.qe", 4.0)
+            shot("s5-12-fsw.ppm")
+            cmd("ls", 1.0)
+            shot("s5-13-fsw-ls.ppm")
+            cmd("cat t1.txt", 1.2)
+            shot("s5-14-fsw-cat.ppm")
+
+        if steps in ("guiwrite", "all"):
+            cmd("write t2.txt hello from the qk console", 1.2)
+            shot("s5-15-write.ppm")
+            cmd("ls", 1.0)
+            shot("s5-16-write-ls.ppm")
+            cmd("cat t2.txt", 1.2)
+            shot("s5-17-write-cat.ppm")
+            cmd("mkfs", 1.5)
+            cmd("ls", 1.0)
+            shot("s5-18-mkfs.ppm")
+
         if steps in ("preempt", "all"):
             cmd("run spin.qe", 2.5)
             shot("s5-7-spin-run.ppm")

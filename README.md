@@ -26,6 +26,20 @@ Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，
 - **ELF64 加载器**（第四批）：读 QFS 里的可执行文件，按 PT_LOAD 逐页分配填数据，带 U 位映射，用户栈在 0x2000000 下方，交给调度器当 ring3 任务
 - 控制台新命令：`disk`（盘与文件系统状态）/ `ls`（根目录）/ `cat FILE` / `run FILE`（加载并执行 ELF）
 
+## 0.2 第五批（内核补完）
+
+- **内核堆** `heap.c`：`VMM_HEAP_BASE=0xffff900000000000`，按需映射页、首次适配、相邻合并，上限 32 MiB
+- **每任务独立地址空间**：`vmm_new_space()` 复制内核三类条目、`vmm_map_user_at` / `vmm_user_phys_at`、
+  `task.cr3` 与切任务时 `write_cr3`；ELF 加载器改为在自己的 PML4 里映射，用户程序之间不再互相踩
+- **用户态按需分页**：栈 64 KiB 窗口与用户堆 `0x3000000..0x3040000` 缺页即补页，别的照样杀进程
+- **文件系统写路径**：`ata_write` / `ata_flush`、`qfs_write_file` / `qfs_delete` / `qfs_sync` / `qfs_mkfs`；
+  没有空闲位图，靠文件表扫空隙分配；`close` 时一次性刷盘
+- **用户态最小 libc** `boot/usr/c/`：crt0 + printf/malloc/字符串 + `open/read/write/close/unlink` 系统调用，
+  C 写的 `fsw.qe` 能建文件、读回、删文件
+- 新系统调用：0 read / 3 open / 4 close / 5 unlink（1 write 扩成 fd≥3 走文件）
+- 控制台新命令：`write FILE TEXT`、`mkfs`
+- 验证：`tools/smoke06.py` 同一块盘开两次机，`t1.txt` 682 B 跨重启仍在、内容一致
+
 ## 构建
 
 依赖：clang、ld.lld、nasm、xorriso、qemu-system-x86_64（Debian/Ubuntu 一条命令装齐）

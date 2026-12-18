@@ -22,13 +22,38 @@ USER_OBJS := $(patsubst boot/usr/%.S,$(USRDIR)/%.o,$(USER_SRCS))
 USER_QES  := $(patsubst boot/usr/%.S,$(USRDIR)/%.qe,$(USER_SRCS))
 QFS       := build/qfs.img
 
+# 第五批：用 C 写的用户程序（自带 crt0 + 最小 libc）
+UCFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic \
+           -fno-pie -mno-red-zone -mcmodel=small -mno-sse -mno-sse2 -mno-mmx -mno-80387 \
+           -Wall -Wextra -O2 -nostdlib -Iboot/usr/c
+UCDIR    := build/uc
+UC_OBJS  := $(UCDIR)/crt0.o $(UCDIR)/libc.o
+UC_PROGS := fsw
+UC_QES   := $(patsubst %,$(UCDIR)/%.qe,$(UC_PROGS))
+
+$(UCDIR)/crt0.o: boot/usr/c/crt0.S
+	@mkdir -p $(UCDIR)
+	$(CC) $(UCFLAGS) -c -o $@ $<
+
+$(UCDIR)/libc.o: boot/usr/c/libc.c boot/usr/c/libc.h
+	@mkdir -p $(UCDIR)
+	$(CC) $(UCFLAGS) -c -o $@ $<
+
+$(UCDIR)/%.o: boot/usr/c/%.c boot/usr/c/libc.h
+	@mkdir -p $(UCDIR)
+	$(CC) $(UCFLAGS) -c -o $@ $<
+
+$(UCDIR)/%.qe: $(UCDIR)/%.o $(UC_OBJS) boot/usr/usr.ld
+	$(LD) -T boot/usr/usr.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64 \
+		-o $@ $(UC_OBJS) $<
+
 KERNEL := qk.elf
 ISO    := qk.iso
 ISODIR := build/iso
 
 .PHONY: all clean run run-gui run-disk iso usr qfs
 
-all: $(KERNEL)
+all: $(KERNEL) $(UC_QES)
 
 kernel/font8x16.h: tools/genfont.py
 	python3 tools/genfont.py > $@
@@ -57,11 +82,11 @@ $(USRDIR)/%.qe: $(USRDIR)/%.o boot/usr/usr.ld
 	$(LD) -T boot/usr/usr.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64 -o $@ $<
 	@echo "built $@ ($$(stat -c%s $@) bytes)"
 
-usr: $(USER_QES)
+usr: $(USER_QES) $(UC_QES)
 
 $(QFS): usr tools/mkfs_qfs.py
 	python3 tools/mkfs_qfs.py --out $(QFS) --size-mb 16 --dir $(USRDIR) \
-		--add readme.txt:tools/qfs-readme.txt
+		--add readme.txt:tools/qfs-readme.txt $(foreach q,$(UC_QES),--add $(notdir $(q)):$(q))
 
 qfs: $(QFS)
 

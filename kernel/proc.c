@@ -191,16 +191,105 @@ int proc_spawn_user(const char *name, int slot) {
     return t;
 }
 
+/* 从当前任务的地址空间拷 len 字节到内核缓冲 */
+static int user_mem(uint64_t uva, void *dst, uint32_t len) {
+    uint64_t cr3 = read_cr3();
+    uint8_t *d = (uint8_t *)dst;
+    for (uint32_t i = 0; i < len; i++) {
+        uint64_t pa = vmm_user_phys_at(cr3, uva + i);
+        if (pa == 0) {
+            return -1;
+        }
+        d[i] = *(const uint8_t *)(pa + hhdm_offset());
+    }
+    return 0;
+}
+
+static int user_mem_out(uint64_t uva, const void *src, uint32_t len) {
+    uint64_t cr3 = read_cr3();
+    const uint8_t *s = (const uint8_t *)src;
+    for (uint32_t i = 0; i < len; i++) {
+        uint64_t pa = vmm_user_phys_at(cr3, uva + i);
+        if (pa == 0) {
+            return -1;
+        }
+        *(uint8_t *)(pa + hhdm_offset()) = s[i];
+    }
+    return 0;
+}
+
 void syscall_dispatch(struct regs *r) {
     switch (r->rax) {
-    case 1: { /* write(rdi=fd, rsi=buf, rdx=len) */
+    case 0: { /* read(fd, buf, len)：fd 0 = 键盘还没有，先返回 0 */
+        int fd = (int)r->rdi;
         uint64_t len = r->rdx;
+        if (len > 4096) {
+            len = 4096;
+        }
+        if (fd < 3) {
+            r->rax = 0;
+            return;
+        }
+        uint8_t *tmp = (uint8_t *)kmalloc(len ? len : 1);
+        if (!tmp) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        int got = kfile_read(fd, tmp, (uint32_t)len);
+        if (got > 0 && user_mem_out(r->rsi, tmp, (uint32_t)got) != 0) {
+            got = -1;
+        }
+        kfree(tmp);
+        r->rax = (uint64_t)(int64_t)got;
+        return;
+    }
+    case 3: { /* open(path, flags)：flags 1 = 写(建/截) */
+        char name[40];
+        if (user_str(r->rdi, name, sizeof(name)) <= 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        r->rax = (uint64_t)(int64_t)kfile_open(name, (int)(r->rsi & 1));
+        return;
+    }
+    case 4: /* close(fd) */
+        r->rax = (uint64_t)(int64_t)kfile_close((int)r->rdi);
+        return;
+    case 5: { /* unlink(path) */
+        char name[40];
+        if (user_str(r->rdi, name, sizeof(name)) <= 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        r->rax = (uint64_t)(int64_t)kfile_unlink(name);
+        return;
+    }
+    case 1: { /* write(fd, buf, len)：fd 1/2 是控制台，>=3 是文件 */
+        uint64_t len = r->rdx;
+        if (r->rdi >= 3) {
+            if (len > 4096) {
+                len = 4096;
+            }
+            uint8_t *tmp = (uint8_t *)kmalloc(len ? len : 1);
+            if (!tmp) {
+                r->rax = (uint64_t)-1;
+                return;
+            }
+            int rc = user_mem(r->rsi, tmp, (uint32_t)len);
+            if (rc == 0) {
+                rc = kfile_write((int)r->rdi, tmp, (uint32_t)len);
+            }
+            kfree(tmp);
+            r->rax = (uint64_t)(int64_t)rc;
+            return;
+        }
         if (len > 512) {
             len = 512;
         }
         uint64_t done = 0;
         while (done < len) {
-            uint64_t pa = vmm_user_phys(r->rsi + done);
+            /* 每任务独立地址空间：按当前 CR3 翻译，不能用内核 PML4 */
+            uint64_t pa = vmm_user_phys_at(read_cr3(), r->rsi + done);
             if (pa == 0) {
                 kprintf("[syscall] write: bad user pointer %p\n", (void *)(r->rsi + done));
                 r->rax = (uint64_t)-1;

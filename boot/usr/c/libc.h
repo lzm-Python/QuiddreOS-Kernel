@@ -1,0 +1,26 @@
+#ifndef QK_LIBC_H
+#define QK_LIBC_H
+
+/* QK 0.2 第五批：用户态最小 libc，只够写程序用，不追求标准库完整 */
+typedef unsigned long size_t;
+
+long sys_write(int fd, const void *buf, size_t len);
+long sys_read(int fd, void *buf, size_t len);
+long sys_open(const char *path, int flags);
+long sys_close(int fd);
+long sys_unlink(const char *path);
+
+int printf(const char *fmt, ...);
+int puts(const char *s);
+int putchar(int c);
+
+void *malloc(size_t n);
+void free(void *p);
+
+size_t strlen(const char *s);
+int strcmp(const char *a, const char *b);
+char *strcpy(char *d, const char *s);
+void *memcpy(void *d, const void *s, size_t n);
+void *memset(void *d, int c, size_t n);
+
+#endif

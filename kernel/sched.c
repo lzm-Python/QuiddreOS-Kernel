@@ -26,6 +26,7 @@ struct task {
     uint64_t wake;
     void (*entry)(void);
     int user;
+    uint64_t cr3; /* 0 = 内核地址空间 */
 };
 
 static struct task g_tasks[MAX_TASKS];
@@ -111,6 +112,7 @@ int sched_spawn(const char *name, void (*entry)(void)) {
         }
         t->state = T_RUNNABLE;
         t->user = 0;
+        t->cr3 = 0;
         t->entry = entry;
         t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
         t->wake = 0;
@@ -127,6 +129,21 @@ int sched_spawn(const char *name, void (*entry)(void)) {
 }
 
 /* 用户任务：帧里的 rip/rsp 指向用户地址，cs/ss 用 ring3 选择子 */
+int sched_set_cr3(int i, uint64_t cr3) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    g_tasks[i].cr3 = cr3;
+    return 0;
+}
+
+uint64_t sched_cr3(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return 0;
+    }
+    return g_tasks[i].cr3;
+}
+
 int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack) {
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *t = &g_tasks[i];
@@ -135,6 +152,7 @@ int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack)
         }
         t->state = T_RUNNABLE;
         t->user = 1;
+        t->cr3 = 0;
         t->entry = (void (*)(void))user_entry;
         t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
         t->wake = 0;
@@ -190,6 +208,10 @@ void sched_switch_from(struct regs *r) {
     g_current = next;
     g_switches++;
     gdt_set_rsp0(nxt->kstack_top);
+    uint64_t want = nxt->cr3 ? nxt->cr3 : vmm_pml4();
+    if (read_cr3() != want) {
+        write_cr3(want); /* 每任务独立地址空间：切栈之前先把 CR3 换掉 */
+    }
     switch_to(nxt->rsp);
 }
 

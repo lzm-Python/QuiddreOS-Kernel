@@ -76,6 +76,9 @@ static void cmd_info(void) {
     kprintf("kernel map  : %p -> %p, %lu KiB\n",
             (void *)vmm_kvirt(), (void *)vmm_kphys(), vmm_klen() / 1024);
     kprintf("pt pages    : %lu\n", vmm_tables());
+    kprintf("heap        : %lu KiB used of %lu KiB mapped at %p\n",
+            (unsigned long)(heap_used() / 1024), (unsigned long)(heap_mapped() / 1024),
+            (void *)VMM_HEAP_BASE);
     kprintf("pmm         : %lu pages total, %lu free (%lu MiB free)\n",
             pmm_total_pages(), pmm_free_pages(), pmm_free_pages() * 4096 / 1024 / 1024);
     kprintf("tss         : %p  rsp0 %p  ist1 %p\n",
@@ -320,10 +323,14 @@ void kmain_main(void) {
     kprintf("[boot] own page tables, switching cr3\n");
     vmm_init();
     kprintf("[boot] page tables live, cr3=%p\n", (void *)read_cr3());
+    heap_init();
+    kprintf("[boot] kernel heap at %p, %lu KiB mapped\n",
+            (void *)VMM_HEAP_BASE, (unsigned long)(heap_mapped() / 1024));
     kprintf("[boot] timer + keyboard\n");
     timer_init();
     keyboard_init();
     fs_boot();
+    kfile_init();
 
     kprintf("\n[boot] interrupts on\n");
     cpu_sti();

@@ -70,6 +70,8 @@ int sched_on(void);
 void sched_boot(void);
 int sched_spawn(const char *name, void (*entry)(void));
 int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack);
+int sched_set_cr3(int i, uint64_t cr3);
+uint64_t sched_cr3(int i);
 void sched_tick(struct regs *r);
 void sched_switch_from(struct regs *r);
 void sched_yield(void);
@@ -124,7 +126,14 @@ uint64_t pmm_highest_usable(void);
 int pmm_kernel_phys(uint64_t *phys, uint64_t *virt);
 
 /* vmm.c */
+#define VMM_HEAP_BASE 0xffff900000000000ull
 void vmm_init(void);
+void vmm_map_kernel(uint64_t virt, uint64_t phys);
+uint64_t vmm_new_space(void);
+void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
+uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt);
+int vmm_copy_from_user(uint64_t pml4_phys, void *dst, uint64_t uva, uint32_t len);
+int vmm_copy_to_user(uint64_t pml4_phys, uint64_t uva, const void *src, uint32_t len);
 uint64_t vmm_pml4(void);
 uint64_t vmm_tables(void);
 uint64_t vmm_limit(void);
@@ -155,6 +164,17 @@ int ata_present(void);
 uint32_t ata_sectors(void);
 const char *ata_model(void);
 int ata_read(uint32_t lba, uint32_t count, void *out);
+int ata_write(uint32_t lba, uint32_t count, const void *src);
+int ata_flush(void);
+
+/* file.c */
+void kfile_init(void);
+int kfile_open(const char *name, int writing);
+int kfile_read(int fd, void *dst, uint32_t len);
+int kfile_write(int fd, const void *src, uint32_t len);
+int kfile_close(int fd);
+int kfile_unlink(const char *name);
+int user_str(uint64_t uva, char *dst, int max);
 
 /* qfs.c */
 struct qfs_entry { /* 64 B，和 tools/mkfs_qfs.py 逐字节对齐 */
@@ -174,6 +194,18 @@ uint32_t qfs_total_sectors(void);
 struct qfs_entry *qfs_at(int i);
 struct qfs_entry *qfs_find(const char *name);
 int qfs_read_range(struct qfs_entry *e, uint32_t off, void *buf, uint32_t len);
+int qfs_write_file(const char *name, const void *data, uint32_t len, uint32_t flags);
+int qfs_delete(const char *name);
+int qfs_sync(void);
+int qfs_mkfs(void);
+
+/* heap.c */
+void heap_init(void);
+void *kmalloc(size_t size);
+void *kcalloc(size_t n, size_t size);
+void kfree(void *ptr);
+uint64_t heap_used(void);
+uint64_t heap_mapped(void);
 
 /* elf.c */
 int elf_run(const char *name);
@@ -193,5 +225,12 @@ int keyboard_getchar(void);
 /* panic.c */
 void panic(const char *fmt, ...) __attribute__((noreturn));
 void panic_regs(const char *why, struct regs *r) __attribute__((noreturn));
+
+/* 用户态按需分页区间：两条线的栈各自往下长，用户堆统一从 0x3000000 往上 */
+#define USER_DEMO_STACK_TOP 0x800000ull
+#define USER_ELF_STACK_TOP  0x2000000ull
+#define USER_STACK_BAND     0x10000ull
+#define USER_HEAP_BASE      0x3000000ull
+#define USER_HEAP_END       0x3040000ull
 
 #endif

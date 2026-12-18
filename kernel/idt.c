@@ -128,6 +128,34 @@ void isr_dispatch(struct regs *r) {
         sched_switch_from(r); /* 自愿让出，落地在调度器里 */
         return;
     }
+    if (vec == 14 && r->cs == 0x2B) {
+        /* 用户态缺页：栈往下长、用户堆往上长，都按需补页；
+         * err bit0=1 说明页存在但权限不对，那才是真犯规。 */
+        uint64_t cr2 = read_cr2();
+        uint64_t page = cr2 & ~0xFFFull;
+        int want_stack = ((page < USER_DEMO_STACK_TOP && page + USER_STACK_BAND >= USER_DEMO_STACK_TOP) ||
+                          (page < USER_ELF_STACK_TOP && page + USER_STACK_BAND >= USER_ELF_STACK_TOP));
+        int want_heap = (page >= USER_HEAP_BASE && page < USER_HEAP_END);
+        if (!(r->err & 1) && (want_stack || want_heap)) {
+            uint64_t pml4 = read_cr3();
+            if (vmm_user_phys_at(pml4, page) == 0) {
+                uint64_t phys = pmm_alloc_page();
+                if (phys) {
+                    uint8_t *z = (uint8_t *)(phys + hhdm_offset());
+                    for (int i = 0; i < 4096; i++) {
+                        z[i] = 0;
+                    }
+                    vmm_map_user_at(pml4, page, phys);
+                }
+            }
+            if (vmm_user_phys_at(pml4, page) != 0) {
+                return; /* 回去重跑这条指令 */
+            }
+        }
+        kprintf("\n[user] PAGE FAULT at %p err=%p rip=%p\n",
+                (void *)cr2, (void *)r->err, (void *)r->rip);
+        proc_kill("unmapped user page");
+    }
     if (vec < 32) {
         /* 从 CPL3 进来的异常不是内核 bug，是用户程序犯规：杀掉它，回 shell */
         if (r->cs == 0x2B) {

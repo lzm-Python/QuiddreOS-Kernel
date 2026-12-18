@@ -607,13 +607,15 @@ static void console_exec(void) {
     }
     char *arg = arg_of(g_input);
     if (word_eq(g_input, "help")) {
-        gui_log("help  info  tasks  disk  ls  cat  run  clear  spin  user  halt");
+        gui_log("help  info  tasks  disk  ls  cat  run  write  mkfs  clear  spin  user  halt");
         gui_log("  info   kernel summary");
         gui_log("  tasks  task list with states");
         gui_log("  disk   ata drive + qfs filesystem state");
         gui_log("  ls     list files in qfs root");
         gui_log("  cat F  dump a file (up to 4 KiB)");
         gui_log("  run F  load an ELF64 from qfs, run it as ring3 task");
+        gui_log("  write F TEXT  create/overwrite a file with TEXT");
+        gui_log("  mkfs   wipe the ata disk and format a fresh qfs1");
         gui_log("  spin   spawn a cpu-burning kernel thread");
         gui_log("  user   spawn the built-in ring3 program");
     } else if (word_eq(g_input, "info")) {
@@ -654,6 +656,53 @@ static void console_exec(void) {
                 c[m] = 0;
                 gui_log(c);
             }
+        }
+    } else if (word_eq(g_input, "write")) {
+        if (!arg) {
+            gui_log("usage: write FILE TEXT");
+        } else if (qfs_backend() != QFS_ATA) {
+            gui_log("write: qfs is on the read-only iso module");
+        } else {
+            char name[40];
+            char text[200];
+            char *sp = arg;
+            int n = 0;
+            for (; *sp && *sp != ' ' && n < 39; sp++) {
+                name[n++] = *sp;
+            }
+            name[n] = 0;
+            while (*sp == ' ') {
+                sp++;
+            }
+            int t = 0;
+            for (; *sp && t < 199; sp++) {
+                text[t++] = *sp;
+            }
+            if (t == 0) {
+                text[t++] = ' ';
+            }
+            int rc = qfs_write_file(name, text, (uint32_t)t, 0);
+            char b[64];
+            int m = append(b, 0, "write ");
+            m = append(b, m, name);
+            m = append(b, m, " -> ");
+            m = append_num(b, m, (uint64_t)t);
+            m = append(b, m, " B, rc ");
+            m = append_num(b, m, (uint64_t)(int64_t)rc);
+            b[m] = 0;
+            gui_log(b);
+        }
+    } else if (word_eq(g_input, "mkfs")) {
+        if (qfs_backend() != QFS_ATA) {
+            gui_log("mkfs: no ata disk to format");
+        } else {
+            int rc = qfs_mkfs();
+            char b[64];
+            int m = append(b, 0, "mkfs qfs1 on ata -> rc ");
+            m = append_num(b, m, (uint64_t)(int64_t)rc);
+            b[m] = 0;
+            gui_log(b);
+            gui_log("disk is empty now, reboot to get a clean table");
         }
     } else if (word_eq(g_input, "pkts")) {
         uint8_t p3[3];

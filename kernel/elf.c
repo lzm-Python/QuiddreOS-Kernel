@@ -1,13 +1,12 @@
 #include "k.h"
 
 /*
- * QK 0.2 第四批 C：ELF64 加载器
+ * QK 0.2 第五批 C：ELF64 加载器（每任务独立地址空间）
  *
- * 从 QFS 里读一个真正的可执行文件，按 PT_LOAD 段一页一页分配、填数据、带 U 位
- * 映射进用户地址空间，然后在 0x2000000 下面搭三页栈，交给调度器当 ring3 任务跑。
- *
- * 这一批不支持动态链接、不支持 argc/argv、不支持 bss 以外的重定位——
- * 用户程序是 -nostdlib -static 编出来的，段地址 0x1000000 起。
+ * 从 QFS 读整个文件进内核堆，为这次执行新建一张 PML4，按 PT_LOAD 一页一页
+ * 分配物理页、拷数据、带 U 位映射，再在 0x2000000 下面搭三页栈，最后把任务
+ * 和它自己的 CR3 一起交给调度器。任务跑在专属地址空间里，0x1000000 不再和
+ * 别的程序互相踩。
  */
 
 #define PT_LOAD     1
@@ -16,7 +15,6 @@
 #define ELF_MACHINE 62 /* x86-64 */
 
 #define USER_STACK_TOP  0x2000000ull
-#define USER_STACK_PAGE 4096ull
 #define USER_STACK_PGS  3
 
 struct elf64_ehdr {
@@ -35,19 +33,15 @@ struct elf64_phdr {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } __attribute__((packed));
 
-static uint8_t g_hdr[64] __attribute__((aligned(16)));
-static uint8_t g_phs[512] __attribute__((aligned(16)));
-static uint8_t g_page[4096] __attribute__((aligned(16)));
-
-static void page_zero(uint64_t phys) {
+static void page_zero_phys(uint64_t phys) {
     uint8_t *p = (uint8_t *)(phys + hhdm_offset());
     for (int i = 0; i < 4096; i++) {
         p[i] = 0;
     }
 }
 
-/* 返回加载的段数，失败返回 -1 */
-int elf_run(const char *name) {
+/* 返回任务号，失败 -1；pml4_out 拿新建的地址空间 */
+int elf_load(const char *name, uint64_t *pml4_out) {
     struct qfs_entry *e = qfs_find(name);
     if (!e) {
         kprintf("[elf] no such file: %s\n", name);
@@ -58,77 +52,70 @@ int elf_run(const char *name) {
         return -1;
     }
 
-    int got = qfs_read_range(e, 0, g_hdr, sizeof(g_hdr));
-    if (got != (int)sizeof(g_hdr)) {
-        kprintf("[elf] %s: header read failed (%d)\n", name, got);
+    uint8_t *img = (uint8_t *)kmalloc(e->size);
+    if (!img) {
+        kprintf("[elf] %s: no heap for %lu bytes\n", name, (unsigned long)e->size);
         return -1;
     }
-    struct elf64_ehdr *h = (struct elf64_ehdr *)g_hdr;
-    if (h->magic != ELF_MAGIC) {
-        kprintf("[elf] %s: not an ELF (magic %08lx)\n", name, (unsigned long)h->magic);
-        return -1;
-    }
-    if (h->cls != ELFCLASS64 || h->machine != ELF_MACHINE) {
-        kprintf("[elf] %s: want ELF64 x86-64, got cls=%u machine=%u\n",
-                name, h->cls, h->machine);
-        return -1;
-    }
-    if (h->phnum == 0 || (uint32_t)h->phnum * h->phentsize > sizeof(g_phs)) {
-        kprintf("[elf] %s: program headers out of range (phnum=%u)\n", name, h->phnum);
-        return -1;
-    }
-    if (qfs_read_range(e, (uint32_t)h->phoff, g_phs, (uint32_t)h->phnum * h->phentsize) < 0) {
-        kprintf("[elf] %s: cannot read program headers\n", name);
+    int got = qfs_read_range(e, 0, img, e->size);
+    if (got != (int)e->size) {
+        kprintf("[elf] %s: short read (%d of %lu)\n", name, got, (unsigned long)e->size);
+        kfree(img);
         return -1;
     }
 
-    kprintf("[elf] %s: %lu bytes, entry %p, %u phdrs\n",
-            name, (unsigned long)e->size, (void *)h->entry, h->phnum);
+    struct elf64_ehdr *h = (struct elf64_ehdr *)img;
+    if (h->magic != ELF_MAGIC || h->cls != ELFCLASS64 || h->machine != ELF_MACHINE) {
+        kprintf("[elf] %s: not an ELF64 x86-64 (magic %08lx cls %u machine %u)\n",
+                name, (unsigned long)h->magic, h->cls, h->machine);
+        kfree(img);
+        return -1;
+    }
+    if (h->phnum == 0 || h->phoff + (uint64_t)h->phnum * h->phentsize > e->size) {
+        kprintf("[elf] %s: program headers outside the file\n", name);
+        kfree(img);
+        return -1;
+    }
+
+    uint64_t pml4 = vmm_new_space();
+    kprintf("[elf] %s: %lu bytes, entry %p, %u phdrs, pml4 %p\n",
+            name, (unsigned long)e->size, (void *)h->entry, h->phnum, (void *)pml4);
 
     int segs = 0;
     uint64_t pages = 0;
     for (uint32_t i = 0; i < h->phnum; i++) {
-        struct elf64_phdr *p = (struct elf64_phdr *)(g_phs + i * h->phentsize);
+        struct elf64_phdr *p = (struct elf64_phdr *)(img + h->phoff + (uint64_t)i * h->phentsize);
         if (p->type != PT_LOAD || p->memsz == 0) {
             continue;
         }
         uint64_t vstart = p->vaddr & ~0xFFFull;
         uint64_t vend = (p->vaddr + p->memsz + 0xFFF) & ~0xFFFull;
-        kprintf("[elf] seg%u: vaddr %p filesz %lu memsz %lu -> %lu pages\n",
+        kprintf("[elf] seg%u: vaddr %p filesz %lu memsz %lu, %lu pages\n",
                 i, (void *)p->vaddr, (unsigned long)p->filesz,
                 (unsigned long)p->memsz, (unsigned long)((vend - vstart) / 4096));
 
         for (uint64_t vpg = vstart; vpg < vend; vpg += 4096) {
-            /* 同一页可能被两个段共用（.text 和 .rodata 挨着），第二个段必须
-             * 复用已经映射的物理页，否则会把前一个段的内容整页盖掉。 */
-            uint64_t phys = vmm_user_phys(vpg);
+            /* 两个段可能共用同一页（.text 尾部接 .rodata 头部），已有映射就复用 */
+            uint64_t phys = vmm_user_phys_at(pml4, vpg);
             if (phys == 0) {
                 phys = pmm_alloc_page();
                 if (phys == 0) {
                     kprintf("[elf] out of memory at %p\n", (void *)vpg);
+                    kfree(img);
                     return -1;
                 }
-                page_zero(phys);
-                vmm_map_user(vpg, phys);
+                page_zero_phys(phys);
+                vmm_map_user_at(pml4, vpg, phys);
             }
-
-            /* 这个页和文件数据重叠的部分 */
-            uint64_t want_lo = vpg > p->vaddr ? vpg : p->vaddr;
-            uint64_t want_hi = (vpg + 4096) < (p->vaddr + p->filesz)
-                                   ? (vpg + 4096)
-                                   : (p->vaddr + p->filesz);
-            if (want_hi > want_lo) {
-                uint32_t len = (uint32_t)(want_hi - want_lo);
-                uint32_t foff = (uint32_t)(p->offset + (want_lo - p->vaddr));
-                int n = qfs_read_range(e, foff, g_page, len);
-                if (n != (int)len) {
-                    kprintf("[elf] read fail at file off %lu (%d)\n",
-                            (unsigned long)foff, n);
-                    return -1;
-                }
+            uint64_t lo = vpg > p->vaddr ? vpg : p->vaddr;
+            uint64_t hi = (vpg + 4096) < (p->vaddr + p->filesz)
+                              ? (vpg + 4096)
+                              : (p->vaddr + p->filesz);
+            if (hi > lo) {
+                const uint8_t *src = img + p->offset + (lo - p->vaddr);
                 uint8_t *dst = (uint8_t *)(phys + hhdm_offset());
-                for (uint32_t k = 0; k < len; k++) {
-                    dst[(want_lo - vpg) + k] = g_page[k];
+                for (uint64_t k = 0; k < hi - lo; k++) {
+                    dst[(lo - vpg) + k] = src[k];
                 }
             }
             pages++;
@@ -137,23 +124,22 @@ int elf_run(const char *name) {
     }
 
     for (int i = 0; i < USER_STACK_PGS; i++) {
-        uint64_t v = USER_STACK_TOP - USER_STACK_PAGE * (i + 1);
+        uint64_t v = USER_STACK_TOP - 4096ull * (i + 1);
         uint64_t phys = pmm_alloc_page();
         if (phys == 0) {
             kprintf("[elf] out of memory for stack\n");
+            kfree(img);
             return -1;
         }
-        page_zero(phys);
-        vmm_map_user(v, phys);
+        page_zero_phys(phys);
+        vmm_map_user_at(pml4, v, phys);
         pages++;
     }
+    kfree(img);
 
-    kprintf("[elf] entry -> phys %p, stack top -> phys %p\n",
-            (void *)vmm_user_phys(h->entry), (void *)vmm_user_phys(USER_STACK_TOP - 8));
-    kprintf("[elf] %s: %d segs, %lu pages mapped, stack %p..%p\n",
+    kprintf("[elf] %s: %d segs, %lu pages, stack %p..%p\n",
             name, segs, (unsigned long)pages,
-            (void *)(USER_STACK_TOP - USER_STACK_PAGE * USER_STACK_PGS),
-            (void *)USER_STACK_TOP);
+            (void *)(USER_STACK_TOP - 4096ull * USER_STACK_PGS), (void *)USER_STACK_TOP);
 
     char task[16];
     int k = 0;
@@ -161,7 +147,7 @@ int elf_run(const char *name) {
         task[k] = name[k];
     }
     if (k > 3) {
-        task[k - 3] = 0; /* 去掉 .qe 后缀，任务名短一点 */
+        task[k - 3] = 0;
     }
 
     int t = sched_spawn_user(task, h->entry, USER_STACK_TOP);
@@ -169,6 +155,14 @@ int elf_run(const char *name) {
         kprintf("[elf] no free task slot\n");
         return -1;
     }
-    kprintf("[elf] task %d queued for %s\n", t, name);
+    sched_set_cr3(t, pml4);
+    if (pml4_out) {
+        *pml4_out = pml4;
+    }
+    kprintf("[elf] task %d queued for %s, cr3 %p\n", t, name, (void *)pml4);
     return t;
+}
+
+int elf_run(const char *name) {
+    return elf_load(name, 0);
 }

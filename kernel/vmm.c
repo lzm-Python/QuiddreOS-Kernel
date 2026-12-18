@@ -209,3 +209,100 @@ int vmm_mapped(uint64_t virt) {
     e = pt[(virt >> 12) & 511];
     return (e & PTE_P) != 0;
 }
+
+/* ---------- 第五批：内核堆映射与每任务独立地址空间 ---------- */
+
+void vmm_map_kernel(uint64_t virt, uint64_t phys) {
+    uint64_t *pml4 = at(g_pml4_phys);
+    map_page(pml4, virt, phys, PTE_W);
+    invalidate_page(virt);
+}
+
+/* 新用户地址空间：PML4 新建，内核那几条（HHDM / 堆 / 内核映像）共享同一批
+ * 下级表，用户区 PML4[0] 是空的。这样切 CR3 之后内核代码和数据照常可见。 */
+uint64_t vmm_new_space(void) {
+    uint64_t phys = alloc_table();
+    uint64_t *np = at(phys);
+    uint64_t *kp = at(g_pml4_phys);
+    np[(g_hhdm >> 39) & 511] = kp[(g_hhdm >> 39) & 511];
+    np[(VMM_HEAP_BASE >> 39) & 511] = kp[(VMM_HEAP_BASE >> 39) & 511];
+    np[511] = kp[511];
+    return phys;
+}
+
+void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys) {
+    uint64_t *pml4 = at(pml4_phys);
+    uint64_t *pdpt = at(next_level_user(&pml4[(virt >> 39) & 511]));
+    uint64_t *pd = at(next_level_user(&pdpt[(virt >> 30) & 511]));
+    uint64_t *pt = at(next_level_user(&pd[(virt >> 21) & 511]));
+    pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U;
+}
+
+uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt) {
+    uint64_t *pml4 = at(pml4_phys);
+    uint64_t e = pml4[(virt >> 39) & 511];
+    if ((e & PTE_P) == 0) {
+        return 0;
+    }
+    uint64_t *pdpt = at(e & PTE_ADDR);
+    e = pdpt[(virt >> 30) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return 0;
+    }
+    uint64_t *pd = at(e & PTE_ADDR);
+    e = pd[(virt >> 21) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return 0;
+    }
+    uint64_t *pt = at(e & PTE_ADDR);
+    e = pt[(virt >> 12) & 511];
+    if ((e & PTE_P) == 0) {
+        return 0;
+    }
+    return (e & PTE_ADDR) | (virt & 0xFFF);
+}
+
+/* 把一段用户内存当成内核可读的指针：一次一页，够 syscall 拷参数用 */
+int vmm_copy_from_user(uint64_t pml4_phys, void *dst, uint64_t uva, uint32_t len) {
+    uint8_t *out = (uint8_t *)dst;
+    uint32_t done = 0;
+    while (done < len) {
+        uint64_t va = uva + done;
+        uint64_t pa = pml4_phys ? vmm_user_phys_at(pml4_phys, va) : vmm_user_phys(va);
+        if (pa == 0) {
+            return -1;
+        }
+        uint32_t chunk = 4096 - (uint32_t)(va & 0xFFF);
+        if (chunk > len - done) {
+            chunk = len - done;
+        }
+        const uint8_t *src = (const uint8_t *)(pa + g_hhdm);
+        for (uint32_t i = 0; i < chunk; i++) {
+            out[done + i] = src[i];
+        }
+        done += chunk;
+    }
+    return 0;
+}
+
+int vmm_copy_to_user(uint64_t pml4_phys, uint64_t uva, const void *src, uint32_t len) {
+    const uint8_t *in = (const uint8_t *)src;
+    uint32_t done = 0;
+    while (done < len) {
+        uint64_t va = uva + done;
+        uint64_t pa = pml4_phys ? vmm_user_phys_at(pml4_phys, va) : vmm_user_phys(va);
+        if (pa == 0) {
+            return -1;
+        }
+        uint32_t chunk = 4096 - (uint32_t)(va & 0xFFF);
+        if (chunk > len - done) {
+            chunk = len - done;
+        }
+        uint8_t *dst = (uint8_t *)(pa + g_hhdm);
+        for (uint32_t i = 0; i < chunk; i++) {
+            dst[i] = in[done + i];
+        }
+        done += chunk;
+    }
+    return 0;
+}

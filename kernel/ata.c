@@ -150,6 +150,64 @@ static int ata_read512(uint32_t lba) {
     return 0;
 }
 
+/* 写一个扇区：g_sec 作源缓冲，成功后数据在盘上 */
+static int ata_write512(uint32_t lba) {
+    if (!g_present) {
+        return -1;
+    }
+    if (wait_status(0, 0, 200000) < 0) {
+        return -2;
+    }
+    outb(ATA_DRIVE, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
+    delay400();
+    outb(ATA_SECCNT, 1);
+    outb(ATA_LBA0, (uint8_t)(lba & 0xFF));
+    outb(ATA_LBA1, (uint8_t)((lba >> 8) & 0xFF));
+    outb(ATA_LBA2, (uint8_t)((lba >> 16) & 0xFF));
+    outb(ATA_CMD, 0x30); /* WRITE SECTORS */
+    if (wait_status(ST_DRQ, ST_DRQ, 200000) < 0) {
+        return -3;
+    }
+    for (int i = 0; i < 256; i++) {
+        uint16_t w = (uint16_t)(g_sec[i * 2] | (g_sec[i * 2 + 1] << 8));
+        outw(ATA_DATA, w);
+    }
+    /* 等设备收完这一扇区，别把下一条命令插进 PIO 周期里 */
+    if (wait_status(0, 0, 200000) < 0) {
+        return -4;
+    }
+    return 0;
+}
+
+int ata_write(uint32_t lba, uint32_t count, const void *src) {
+    const uint8_t *s = (const uint8_t *)src;
+    for (uint32_t i = 0; i < count; i++) {
+        for (int k = 0; k < 512; k++) {
+            g_sec[k] = s[i * 512 + k];
+        }
+        int rc = ata_write512(lba + i);
+        if (rc < 0) {
+            return rc;
+        }
+    }
+    return 0;
+}
+
+int ata_flush(void) {
+    if (!g_present) {
+        return -1;
+    }
+    if (wait_status(0, 0, 200000) < 0) {
+        return -2;
+    }
+    outb(ATA_DRIVE, 0xE0);
+    outb(ATA_CMD, 0xE7); /* FLUSH CACHE */
+    if (wait_status(0, 0, 2000000) < 0) {
+        return -3;
+    }
+    return 0;
+}
+
 /* 从 lba 起读 count 个扇区到 out（必须是 512 的整数倍缓冲） */
 int ata_read(uint32_t lba, uint32_t count, void *out) {
     uint8_t *dst = (uint8_t *)out;
