@@ -49,6 +49,10 @@ void gfx_cursor(int x, int y);
 
 /* mouse.c */
 void mouse_init(void);
+struct pipe *mouse_to_pipe(void);
+int mouse_driver_mode(void);
+struct pipe *mouse_sink_pipe(void);
+void mouse_apply(int dx, int dy, int btn);
 int mouse_x(void);
 int mouse_y(void);
 int mouse_buttons(void);
@@ -206,6 +210,7 @@ int kfile_inherit(int fd, int to_tid);
 int kfile_register(const char *name, int fd);
 int kfile_connect(const char *name);
 int kfile_give_pipe(struct pipe *p, int writing, int to_tid);
+int kfile_give_pipe_at(struct pipe *p, int writing, int to_tid, int want_fd);
 int kfile_close(int fd);
 int kfile_unlink(const char *name);
 int user_str(uint64_t uva, char *dst, int max);

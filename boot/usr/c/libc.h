@@ -3,6 +3,8 @@
 
 /* QK 0.2 第五批：用户态最小 libc，只够写程序用，不追求标准库完整 */
 typedef unsigned long size_t;
+typedef signed char int8_t;
+typedef short int16_t;
 
 long sys_write(int fd, const void *buf, size_t len);
 long sys_read(int fd, void *buf, size_t len);

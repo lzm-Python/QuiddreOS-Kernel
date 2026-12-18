@@ -416,6 +416,21 @@ static void focus_window(int i) {
     g_order[MAX_WINS - 1] = i;
 }
 
+/* 驱动在 ring3 把包解成增量，这里只管照单挪光标：内核里没有 PS/2 协议了 */
+static void mouse_sink_drain(void) {
+    if (!mouse_driver_mode()) {
+        return;
+    }
+    int16_t rec[3];
+    for (int i = 0; i < 64; i++) {
+        int n = pipe_read(mouse_sink_pipe(), rec, sizeof(rec));
+        if (n != (int)sizeof(rec)) {
+            break;
+        }
+        mouse_apply(rec[0], rec[1], rec[2]);
+    }
+}
+
 static void mouse_poll(void) {
     static int last_btn;
     static int last_x = -1, last_y = -1;
@@ -617,6 +632,7 @@ static void console_exec(void) {
         gui_log("  write F TEXT  create/overwrite a file with TEXT");
         gui_log("  mkfs   wipe the ata disk and format a fresh qfs1");
         gui_log("  svc F  run F with the raw keyboard scancode pipe as fd 3");
+        gui_log("  ms F   run F with mouse irq bytes on fd 3, cursor sink on fd 4");
         gui_log("  spin   spawn a cpu-burning kernel thread");
         gui_log("  user   spawn the built-in ring3 program");
     } else if (word_eq(g_input, "info")) {
@@ -692,6 +708,27 @@ static void console_exec(void) {
             m = append_num(b, m, (uint64_t)(int64_t)rc);
             b[m] = 0;
             gui_log(b);
+        }
+    } else if (word_eq(g_input, "ms")) {
+        if (!arg) {
+            gui_log("usage: ms FILE   (start a user-space mouse driver)");
+        } else {
+            int t = elf_run(arg);
+            if (t < 0) {
+                gui_log("ms: load failed, diagnostics on serial");
+            } else {
+                int f3 = kfile_give_pipe(mouse_to_pipe(), 0, t);
+                int f4 = kfile_give_pipe_at(mouse_sink_pipe(), 1, t, 4);
+                char b[76];
+                int m = append(b, 0, "ms task ");
+                m = append_num(b, m, (uint64_t)t);
+                m = append(b, m, ": irq bytes on fd ");
+                m = append_num(b, m, (uint64_t)f3);
+                m = append(b, m, ", cursor sink on fd ");
+                m = append_num(b, m, (uint64_t)f4);
+                b[m] = 0;
+                gui_log(b);
+            }
         }
     } else if (word_eq(g_input, "svc")) {
         if (!arg) {
@@ -795,6 +832,7 @@ void gui_task(void) {
             mark_win(1);
         }
 
+        mouse_sink_drain();
         mouse_poll();
 
         /* 顶栏的 up / sw 每秒变一次，任务表状态也一直在跳，一秒补刷一次相关区域 */

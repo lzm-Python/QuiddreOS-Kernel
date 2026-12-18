@@ -136,6 +136,16 @@ tools/smoke02.py QEMU 冒烟测试（0.2：页表 / 双重错误）
 
 详见 `docs/QK-0.2-第八批.md`。
 
+## 0.2 第九批：鼠标驱动下沉 ring3
+
+- AUX 原始字节走 fd 3 交给 `moused.qe`，包组装、符号扩展、按键位全在用户态。
+- 驱动把解好的 `dx dy btn` 记录从 fd 4 交回内核，内核只剩 `mouse_apply()` 挪光标。
+- 同名服务 `"mouse"` 供应用订阅，`mousecli.qe` 用 `svc_connect("mouse")` 取事件流。
+- `kfile_give_pipe_at()` 支持指定落点，控制台 `ms FILE` 一次交出两条通道。
+- 修掉"默认 fd 3"写成 `FD_BASE+3` 导致管道落到 fd 6、汇流管道缺读端导致写被丢两个 bug。
+
+详见 `docs/QK-0.2-第九批.md`。
+
 ## 路线
 
 | 版本 | 目标 |

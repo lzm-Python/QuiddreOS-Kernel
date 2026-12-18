@@ -10,6 +10,9 @@ static volatile int g_x = 512, g_y = 400;
 static volatile int g_btn;
 static volatile int g_packets;
 static int g_cycle;
+static struct pipe *g_pipe;      /* 驱动模式：原始字节往这里灌 */
+static struct pipe *g_sink;      /* 驱动把解好的增量写回来，内核只管挪光标 */
+static int g_pipe_mode;
 static uint8_t g_last[3];
 static int g_bad;
 
@@ -48,6 +51,14 @@ static void mouse_irq(struct regs *r) {
         return;
     }
     uint8_t b = inb(0x60);
+
+    /* 驱动模式：内核不认识包，原样丢给用户态；没人接就自己来 */
+    if (g_pipe_mode && g_pipe && pipe_readers(g_pipe) > 0) {
+        pipe_write(g_pipe, &b, 1);
+        sched_wake(g_pipe);
+        return;
+    }
+
     static uint8_t pkt[3];
     if (g_cycle == 0 && ((b & 0x08) == 0 || (b & 0xC0) != 0)) {
         g_bad++;
@@ -112,6 +123,39 @@ void mouse_init(void) {
         (void)inb(0x60);
     }
     g_cycle = 0;
+}
+
+struct pipe *mouse_to_pipe(void) {
+    if (!g_pipe) {
+        g_pipe = pipe_create();
+        pipe_add_writer(g_pipe);
+    }
+    g_pipe_mode = 1;
+    return g_pipe;
+}
+
+int mouse_driver_mode(void) { return g_pipe_mode; }
+
+struct pipe *mouse_sink_pipe(void) {
+    if (!g_sink) {
+        g_sink = pipe_create();
+        pipe_add_writer(g_sink); /* 驱动那头 */
+        pipe_add_reader(g_sink); /* 内核自己是读端，否则驱动一写就被判"没人读" */
+    }
+    return g_sink;
+}
+
+/* 驱动算好的相对位移，内核只负责夹边界、记按钮 */
+void mouse_apply(int dx, int dy, int btn) {
+    g_packets++;
+    g_btn = btn & 7;
+    g_x += dx;
+    g_y += dy;
+    if (g_x < 0) { g_x = 0; }
+    if (g_y < 0) { g_y = 0; }
+    uint64_t w = gfx_width(), h = gfx_height();
+    if (w && g_x > (int)w - 2) { g_x = (int)w - 2; }
+    if (h && g_y > (int)h - 2) { g_y = (int)h - 2; }
 }
 
 int mouse_x(void) { return g_x; }

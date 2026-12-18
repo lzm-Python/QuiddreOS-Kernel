@@ -152,6 +152,17 @@ def main():
             cmd("ls", 1.0)
             shot("s5-25-svc-q.ppm")
 
+        if steps in ("mouse", "all"):
+            cmd("ms moused.qe", 2.0)
+            mon("mouse_move 40 24", 0.25)
+            mon("mouse_move 40 24", 0.25)
+            time.sleep(0.6)
+            shot("s5-26-ms.ppm")
+            mon("mouse_move -16 -8", 0.25)
+            mon("mouse_move -16 -8", 0.25)
+            time.sleep(1.2)
+            shot("s5-27-ms.ppm")
+
         if steps in ("preempt", "all"):
             cmd("run spin.qe", 2.5)
             shot("s5-7-spin-run.ppm")

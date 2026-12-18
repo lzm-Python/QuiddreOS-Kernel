@@ -454,37 +454,50 @@ int kfile_connect(const char *name) {
     return s + FD_BASE;
 }
 
-/* 内核把一条自己的管道交给某个任务（fd 3），给驱动进程当入口用 */
-int kfile_give_pipe(struct pipe *p, int writing, int to_tid) {
+/* 内核把一条自己的管道交给某个任务，默认挑 fd 3（驱动的入口）。
+ * want_fd 指定的位置被占时退回到"随便找个空位"，返回值才是真 fd。 */
+int kfile_give_pipe_at(struct pipe *p, int writing, int to_tid, int want_fd) {
     if (!p || to_tid < 0 || to_tid >= FD_TASKS) {
         return -1;
     }
-    struct kfile *dst = &g_fd[to_tid][0];
-    if (dst->used) {
+    int slot = -1;
+    if (want_fd >= FD_BASE) {
+        int i = want_fd - FD_BASE;
+        if (i < MAX_FD && !g_fd[to_tid][i].used) {
+            slot = i;
+        }
+    }
+    if (slot < 0)
+        for (int i = 0; i < MAX_FD; i++) {
+            if (!g_fd[to_tid][i].used) {
+                slot = i;
+                break;
+            }
+        }
+    if (slot < 0) {
         return -1;
     }
-    for (int i = 0; i < MAX_FD; i++) {
-        dst = &g_fd[to_tid][i];
-        if (dst->used) {
-            continue;
-        }
-        dst->used = 1;
-        dst->kind = writing ? FK_PIPE_W : FK_PIPE_R;
-        dst->p = p;
-        dst->writing = 0;
-        dst->e = 0;
-        dst->pos = dst->len = dst->cap = 0;
-        dst->buf = 0;
-        name_copy(dst->name, writing ? "kpipe-w" : "kpipe-r");
-        if (writing) {
-            pipe_add_writer(p);
-        } else {
-            pipe_add_reader(p);
-        }
-        kprintf("[svc] kernel pipe handed to task %d as fd %d\n", to_tid, i + FD_BASE);
-        return i + FD_BASE;
+    struct kfile *dst = &g_fd[to_tid][slot];
+    dst->used = 1;
+    dst->kind = writing ? FK_PIPE_W : FK_PIPE_R;
+    dst->p = p;
+    dst->writing = 0;
+    dst->e = 0;
+    dst->pos = dst->len = dst->cap = 0;
+    dst->buf = 0;
+    dst->nonblock = 0;
+    name_copy(dst->name, writing ? "kpipe-w" : "kpipe-r");
+    if (writing) {
+        pipe_add_writer(p);
+    } else {
+        pipe_add_reader(p);
     }
-    return -1;
+    kprintf("[svc] kernel pipe handed to task %d as fd %d\n", to_tid, slot + FD_BASE);
+    return slot + FD_BASE;
+}
+
+int kfile_give_pipe(struct pipe *p, int writing, int to_tid) {
+    return kfile_give_pipe_at(p, writing, to_tid, FD_BASE);
 }
 
 int kfile_unlink(const char *name) {
