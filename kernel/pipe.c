@@ -71,6 +71,8 @@ void pipe_close_end(struct pipe *p, int writing) {
     } else if (p->readers > 0) {
         p->readers--;
     }
+    /* 关掉一端要叫醒对面：读端等的是 EOF，写端等的是"没人读了" */
+    sched_wake((uint64_t)p);
     if (p->readers == 0 && p->writers == 0) {
         p->used = 0;
     }
@@ -96,6 +98,7 @@ int pipe_read(struct pipe *p, void *dst, uint32_t len) {
         d[i] = p->buf[p->tail];
         p->tail = (p->tail + 1) % PIPE_BYTES;
     }
+    sched_wake((uint64_t)p); /* 腾出空间了，写端可以继续 */
     return (int)len;
 }
 
@@ -118,5 +121,6 @@ int pipe_write(struct pipe *p, const void *src, uint32_t len) {
         p->buf[p->head] = s[i];
         p->head = (p->head + 1) % PIPE_BYTES;
     }
+    sched_wake((uint64_t)p); /* 有数据了，读端可以醒 */
     return (int)len;
 }

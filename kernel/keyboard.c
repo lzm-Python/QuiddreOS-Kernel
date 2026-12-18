@@ -32,6 +32,7 @@ static void keyboard_irq(struct regs *r) {
     if (next != g_tail) {
         g_buf[g_head] = c;
         g_head = next;
+        sched_wake(KBD_CHAN); /* 有键了，等键盘的任务可以醒 */
     }
 }
 

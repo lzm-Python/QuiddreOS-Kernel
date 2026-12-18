@@ -15,7 +15,7 @@
 #define SLICE_TICKS 12
 #define KSTACK_SIZE 16384
 
-enum { T_FREE = 0, T_RUNNABLE, T_SLEEPING, T_DEAD };
+enum { T_FREE = 0, T_RUNNABLE, T_SLEEPING, T_BLOCKED, T_DEAD };
 
 struct task {
     uint64_t rsp;
@@ -27,6 +27,7 @@ struct task {
     void (*entry)(void);
     int user;
     uint64_t cr3; /* 0 = 内核地址空间 */
+    uint64_t chan; /* 阻塞在哪个通道上，0 = 没在等 */
 };
 
 static struct task g_tasks[MAX_TASKS];
@@ -42,6 +43,7 @@ const char *sched_state_name(int st) {
     switch (st) {
     case T_RUNNABLE: return "ready";
     case T_SLEEPING: return "sleep";
+    case T_BLOCKED:  return "block";
     case T_DEAD:     return "dead";
     default:         return "free";
     }
@@ -50,7 +52,8 @@ const char *sched_state_name(int st) {
 int sched_count(void) {
     int n = 0;
     for (int i = 0; i < MAX_TASKS; i++) {
-        if (g_tasks[i].state == T_RUNNABLE || g_tasks[i].state == T_SLEEPING) {
+        if (g_tasks[i].state == T_RUNNABLE || g_tasks[i].state == T_SLEEPING ||
+            g_tasks[i].state == T_BLOCKED) {
             n++;
         }
     }
@@ -116,6 +119,7 @@ int sched_spawn(const char *name, void (*entry)(void)) {
         t->entry = entry;
         t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
         t->wake = 0;
+        t->chan = 0;
         int k = 0;
         while (name[k] && k < 15) {
             t->name[k] = name[k];
@@ -156,6 +160,7 @@ int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack)
         t->entry = (void (*)(void))user_entry;
         t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
         t->wake = 0;
+        t->chan = 0;
         int k = 0;
         while (name[k] && k < 15) {
             t->name[k] = name[k];
@@ -246,6 +251,54 @@ void sched_sleep(uint64_t ms) {
     cur->wake = timer_ticks() + ms;
     cur->state = T_SLEEPING;
     sched_yield();
+}
+
+/* 阻塞在某个通道上：把任务从可运行集合里摘掉，等 sched_wake 再放回去。
+ * 和 sched_sleep 的区别是"没有超时"，醒不醒完全看有没有人叫。 */
+void sched_block_from(struct regs *r, uint64_t chan) {
+    if (g_current < 0) {
+        return;
+    }
+    struct task *cur = &g_tasks[g_current];
+    cur->chan = chan;
+    cur->state = T_BLOCKED;
+    sched_switch_from(r);
+}
+
+/* 唤醒所有阻塞在这个通道上的任务，返回叫醒几个 */
+int sched_wake(uint64_t chan) {
+    int n = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &g_tasks[i];
+        if (t->state == T_BLOCKED && t->chan == chan) {
+            t->chan = 0;
+            t->state = T_RUNNABLE;
+            t->slice = SLICE_TICKS;
+            n++;
+        }
+    }
+    return n;
+}
+
+/* 唤醒全部阻塞任务（恐慌/关盘之类要收摊的时候用） */
+int sched_wake_all(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &g_tasks[i];
+        if (t->state == T_BLOCKED) {
+            t->chan = 0;
+            t->state = T_RUNNABLE;
+            n++;
+        }
+    }
+    return n;
+}
+
+int sched_blocked(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return 0;
+    }
+    return g_tasks[i].state == T_BLOCKED;
 }
 
 void sched_exit(void) {

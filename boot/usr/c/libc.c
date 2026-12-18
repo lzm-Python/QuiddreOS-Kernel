@@ -13,7 +13,9 @@ long sys_close(int fd) { return sc6(4, fd, 0, 0); }
 long sys_unlink(const char *path) { return sc6(5, (long)path, 0, 0); }
 long sys_pipe(int fds[2]) { return sc6(6, (long)fds, 0, 0); }
 void *sys_shm(int key, int pages) { return (void *)sc6(7, key, pages, 0); }
-long sys_spawn(const char *path) { return sc6(8, (long)path, 0, 0); }
+long sys_spawn(const char *path, int inherit_fd) { return sc6(8, (long)path, inherit_fd, 0); }
+long sys_sendfd(int pipe_fd, int fd) { return sc6(9, pipe_fd, fd, 0); }
+long sys_recvfd(int pipe_fd) { return sc6(10, pipe_fd, 0, 0); }
 
 size_t strlen(const char *s) {
     size_t n = 0;

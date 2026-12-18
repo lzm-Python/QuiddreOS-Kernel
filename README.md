@@ -50,6 +50,16 @@ Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，
 - 新系统调用：6 pipe / 7 shm / 8 spawn；`read(0)` 从键盘取字节并阻塞
 - 用户程序：`ipc.qe` + `ipc-child.qe`（管道 + shm + spawn 三条路一起验）、`kbtest.qe`（键盘阻塞读）
 
+## 0.2 第七批（阻塞态与句柄）
+
+- **真正的阻塞**：`T_BLOCKED` + `chan` 通道，`sched_block_from()` 摘出可运行集合，
+  `sched_wake()` 键鼠/管道/关闭事件唤醒；`tasks` 里能看到 `block`
+- **每任务 fd 表**：`g_fd[MAX_TASKS][MAX_FD]`，fd 号不再是跨进程句柄，退出时 `kfile_close_all`
+  回收引用与缓冲
+- **句柄传递**：`sendfd(9)` / `recvfd(10)` 走管道中转槽，转移所有权不减引用计数；
+  `spawn(path, inherit_fd)` 把父进程一个句柄复制到子进程 fd 3 作为起点
+- 用户程序：`ipc.qe` 改成"继承 + 传递"模型（父进程递完再写旧 fd 得 -1）、`block.qe` 阻塞态演示
+
 ## 构建
 
 依赖：clang、ld.lld、nasm、xorriso、qemu-system-x86_64（Debian/Ubuntu 一条命令装齐）

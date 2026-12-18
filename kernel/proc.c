@@ -126,6 +126,7 @@ void proc_run_user(int probe_priv) {
  * 退出和被杀都交给 sched_exit，换栈离开，不会回到任何内核调用点。 */
 void proc_kill(const char *why) {
     kprintf("\n[user] killed: %s\n", why);
+    kfile_close_all(sched_current());
     if (keyboard_owner() != 0) {
         keyboard_set_owner(0); /* 死掉的任务不能把键盘带走 */
     }
@@ -138,6 +139,7 @@ void proc_kill(const char *why) {
 
 void proc_exit(int code) {
     kprintf("\n[user] exit(%d) accepted, ring3 is gone\n", code);
+    kfile_close_all(sched_current()); /* 句柄、管道引用、写缓冲都在这里还掉 */
     if (keyboard_owner() != 0) {
         keyboard_set_owner(0);
     }
@@ -227,9 +229,9 @@ static int user_mem_out(uint64_t uva, const void *src, uint32_t len) {
 /* 系统调用里睡一觉：把返回地址退回 int 0x80 那条指令，让出 CPU。
  * 被调度回来时用户态会重新执行这条 int 0x80，等于"再调一次"，内核这边不用
  * 保存任何中间状态。 */
-static void block_retry(struct regs *r) {
-    r->rip -= 2; /* CD 80 */
-    sched_switch_from(r);
+static void block_retry(struct regs *r, uint64_t chan) {
+    r->rip -= 2;             /* CD 80：回来时用户态重发这次系统调用 */
+    sched_block_from(r, chan); /* 进阻塞态，不在可运行集合里空转 */
 }
 
 void syscall_dispatch(struct regs *r) {
@@ -249,7 +251,7 @@ void syscall_dispatch(struct regs *r) {
             keyboard_set_owner(sched_current() + 1);
             int c = keyboard_getchar();
             if (c < 0) {
-                block_retry(r);
+                block_retry(r, KBD_CHAN);
                 return;
             }
             keyboard_set_owner(0);
@@ -273,9 +275,9 @@ void syscall_dispatch(struct regs *r) {
         int is_pipe = kfile_kind(fd) == 1;
         int got = kfile_read(fd, tmp, (uint32_t)len);
         if (is_pipe && got == 0) {
-            /* 管道暂时没数据：睡一觉再来，别在用户态空转 */
+            /* 暂时没数据：挂到这条管道的等待队列上，有写入时被叫醒 */
             kfree(tmp);
-            block_retry(r);
+            block_retry(r, (uint64_t)kfile_pipe(fd));
             return;
         }
         if (got > 0 && user_mem_out(r->rsi, tmp, (uint32_t)got) != 0) {
@@ -326,9 +328,9 @@ void syscall_dispatch(struct regs *r) {
                 rc = kfile_write((int)r->rdi, tmp, (uint32_t)len);
             }
             if (is_pipe && rc == 0) {
-                /* 缓冲满了：睡一觉，容量总会腾出来 */
+                /* 缓冲满了：等读端腾出空间 */
                 kfree(tmp);
-                block_retry(r);
+                block_retry(r, (uint64_t)kfile_pipe((int)r->rdi));
                 return;
             }
             kfree(tmp);
@@ -384,15 +386,32 @@ void syscall_dispatch(struct regs *r) {
         r->rax = va;
         return;
     }
-    case 8: { /* spawn(path) -> 任务号 */
+    case 8: { /* spawn(path, inherit_fd) -> 任务号；inherit_fd 落在子进程 fd 3 */
         char name[40];
         if (user_str(r->rdi, name, sizeof(name)) <= 0) {
             r->rax = (uint64_t)-1;
             return;
         }
+        int fd = (int)r->rsi;
         int t = elf_run(name);
-        kprintf("[ipc] spawn %s -> task %d\n", name, t);
+        if (t >= 0 && fd >= 3) {
+            kfile_inherit(fd, t);
+        }
+        kprintf("[ipc] spawn %s -> task %d (inherit fd %d)\n", name, t, fd);
         r->rax = (uint64_t)(int64_t)t;
+        return;
+    }
+    case 9: { /* sendfd(pipe_write_fd, fd)：把句柄塞给对面 */
+        r->rax = (uint64_t)(int64_t)kfile_send((int)r->rdi, (int)r->rsi);
+        return;
+    }
+    case 10: { /* recvfd(pipe_read_fd)：取对面的句柄，没有就阻塞 */
+        int fd = kfile_recv((int)r->rdi);
+        if (fd == -1) {
+            block_retry(r, (uint64_t)kfile_pipe((int)r->rdi));
+            return;
+        }
+        r->rax = (uint64_t)(int64_t)fd;
         return;
     }
     case 2: /* exit(code) */

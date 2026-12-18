@@ -135,6 +135,11 @@ def main():
             time.sleep(1.2)
             shot("s5-22-kbd-out.ppm")
 
+        if steps in ("block", "all"):
+            cmd("run block.qe", 2.0)
+            cmd("tasks", 1.2)
+            shot("s5-23-block.ppm")
+
         if steps in ("preempt", "all"):
             cmd("run spin.qe", 2.5)
             shot("s5-7-spin-run.ppm")

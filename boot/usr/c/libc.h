@@ -11,7 +11,9 @@ long sys_close(int fd);
 long sys_unlink(const char *path);
 long sys_pipe(int fds[2]);
 void *sys_shm(int key, int pages);
-long sys_spawn(const char *path);
+long sys_spawn(const char *path, int inherit_fd);
+long sys_sendfd(int pipe_fd, int fd);
+long sys_recvfd(int pipe_fd);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);

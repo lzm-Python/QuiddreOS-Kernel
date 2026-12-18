@@ -9,8 +9,10 @@
  * 一段连续扇区，边写边扩会反复搬家，攒齐再落最简单也最不容易半截文件。
  */
 
-#define MAX_FD 8
-#define FD_BASE 3
+#define MAX_FD   8
+#define FD_BASE  3
+#define FD_TASKS 12 /* 与 sched.c 的 MAX_TASKS 对齐 */
+#define PASS_SLOTS 8
 
 enum { FK_FILE = 0, FK_PIPE_R = 1, FK_PIPE_W = 2 };
 
@@ -27,19 +29,45 @@ struct kfile {
     uint8_t *buf;        /* 写模式：堆缓冲 */
 };
 
-static struct kfile g_fd[MAX_FD];
+/* 每个任务一张 fd 表：句柄不再天然全局共享，要传就得显式 send/recv */
+static struct kfile g_fd[FD_TASKS][MAX_FD];
+
+/* 在管道上传句柄的中转槽：发送方把自己的表项搬到这里，接收方再搬进自己的表 */
+struct pass_slot {
+    int used;
+    struct pipe *p;
+    struct kfile f;
+};
+
+static struct pass_slot g_pass[PASS_SLOTS];
 
 void kfile_init(void) {
-    for (int i = 0; i < MAX_FD; i++) {
-        g_fd[i].used = 0;
-        g_fd[i].kind = FK_FILE;
-        g_fd[i].p = 0;
-        g_fd[i].buf = 0;
-        g_fd[i].pos = g_fd[i].len = g_fd[i].cap = 0;
+    for (int t = 0; t < FD_TASKS; t++) {
+        for (int i = 0; i < MAX_FD; i++) {
+            g_fd[t][i].used = 0;
+            g_fd[t][i].kind = FK_FILE;
+            g_fd[t][i].p = 0;
+            g_fd[t][i].buf = 0;
+            g_fd[t][i].pos = g_fd[t][i].len = g_fd[t][i].cap = 0;
+        }
+    }
+    for (int i = 0; i < PASS_SLOTS; i++) {
+        g_pass[i].used = 0;
+        g_pass[i].p = 0;
     }
 }
 
+static int cur_tid(void) {
+    int t = sched_current();
+    return (t < 0 || t >= FD_TASKS) ? 0 : t;
+}
+
 static struct kfile *at(int fd);
+
+struct pipe *kfile_pipe(int fd) {
+    struct kfile *f = at(fd);
+    return f ? f->p : 0;
+}
 
 int kfile_kind(int fd) {
     struct kfile *f = at(fd);
@@ -48,10 +76,21 @@ int kfile_kind(int fd) {
 
 static struct kfile *at(int fd) {
     int i = fd - FD_BASE;
-    if (i < 0 || i >= MAX_FD || !g_fd[i].used) {
+    int t = cur_tid();
+    if (i < 0 || i >= MAX_FD || !g_fd[t][i].used) {
         return 0;
     }
-    return &g_fd[i];
+    return &g_fd[t][i];
+}
+
+/* 在指定任务的表里找一个空槽并返回下标 */
+static int slot_free(int t) {
+    for (int i = 0; i < MAX_FD; i++) {
+        if (!g_fd[t][i].used) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 static void name_copy(char *dst, const char *src) {
@@ -73,17 +112,12 @@ int kfile_open(const char *name, int writing) {
     if (writing && qfs_backend() != QFS_ATA) {
         return -3; /* ISO 内存盘只读 */
     }
-    int slot = -1;
-    for (int i = 0; i < MAX_FD; i++) {
-        if (!g_fd[i].used) {
-            slot = i;
-            break;
-        }
-    }
+    int t = cur_tid();
+    int slot = slot_free(t);
     if (slot < 0) {
         return -4;
     }
-    struct kfile *f = &g_fd[slot];
+    struct kfile *f = &g_fd[t][slot];
     f->used = 1;
     f->kind = FK_FILE;
     f->p = 0;
@@ -100,9 +134,10 @@ int kfile_open(const char *name, int writing) {
 
 /* 把一个管道端点挂成 fd，给 pipe() 系统调用用 */
 int kfile_attach_pipe(struct pipe *p, int writing) {
+    int t = cur_tid();
     for (int i = 0; i < MAX_FD; i++) {
-        if (!g_fd[i].used) {
-            struct kfile *f = &g_fd[i];
+        if (!g_fd[t][i].used) {
+            struct kfile *f = &g_fd[t][i];
             f->used = 1;
             f->kind = writing ? FK_PIPE_W : FK_PIPE_R;
             f->p = p;
@@ -203,6 +238,114 @@ int kfile_close(int fd) {
     f->buf = 0;
     f->len = f->cap = f->pos = 0;
     return rc;
+}
+
+/* 把当前任务的某个句柄复制给刚 spawn 出来的任务，落在它的 fd 3 上。
+ * 这是唯一允许"无中生有"的地方：新进程表是空的，得有人给它第一个句柄。 */
+int kfile_inherit(int fd, int to_tid) {
+    struct kfile *src = at(fd);
+    if (!src || to_tid < 0 || to_tid >= FD_TASKS) {
+        return -1;
+    }
+    if (to_tid == cur_tid()) {
+        return -1;
+    }
+    struct kfile *dst = &g_fd[to_tid][0]; /* fd 3 */
+    if (dst->used) {
+        return -1; /* 已经有人占了，说明调用方搞错了 */
+    }
+    *dst = *src;
+    dst->used = 1;
+    if (dst->kind == FK_PIPE_R) {
+        pipe_add_reader(dst->p);
+    } else if (dst->kind == FK_PIPE_W) {
+        pipe_add_writer(dst->p);
+    }
+    kprintf("[ipc] fd %d inherited by task %d as fd %d\n", fd, to_tid, FD_BASE);
+    return FD_BASE;
+}
+
+/* 任务退出时把自己的句柄全关掉：管道引用计数、写缓冲都得还回去，
+ * 不然读端永远等不到 EOF，堆也漏。 */
+void kfile_close_all(int tid) {
+    if (tid < 0 || tid >= FD_TASKS) {
+        return;
+    }
+    for (int i = 0; i < MAX_FD; i++) {
+        struct kfile *f = &g_fd[tid][i];
+        if (!f->used) {
+            continue;
+        }
+        if (f->kind == FK_PIPE_R || f->kind == FK_PIPE_W) {
+            pipe_close_end(f->p, f->kind == FK_PIPE_W);
+        }
+        if (f->buf) {
+            kfree(f->buf);
+        }
+        f->used = 0;
+        f->p = 0;
+        f->buf = 0;
+        f->len = f->cap = f->pos = 0;
+    }
+}
+
+/* 把一个句柄顺着管道传给对面的进程：发送方的表项被摘掉，所有权进中转槽。
+ * 这里不减管道引用计数——只是换了个持有者，不是关闭。 */
+int kfile_send(int pipe_fd, int fd) {
+    struct kfile *dst = at(pipe_fd);
+    struct kfile *src = at(fd);
+    if (!dst || dst->kind != FK_PIPE_W) {
+        return -2;
+    }
+    if (!src || src == dst) {
+        return -3;
+    }
+    int slot = -1;
+    for (int i = 0; i < PASS_SLOTS; i++) {
+        if (!g_pass[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        return -4;
+    }
+    g_pass[slot].used = 1;
+    g_pass[slot].p = dst->p;
+    g_pass[slot].f = *src;
+    /* 源表项只置空，不关（引用计数跟着句柄走） */
+    src->used = 0;
+    src->p = 0;
+    src->buf = 0;
+    src->len = src->cap = src->pos = 0;
+    kprintf("[ipc] sendfd: fd %d handed over on a pipe\n", fd);
+    sched_wake((uint64_t)dst->p);
+    return 0;
+}
+
+/* 从管道那一头取一个句柄，装进当前任务的表；没有就返回 -1 让调用者睡。 */
+int kfile_recv(int pipe_fd) {
+    struct kfile *src = at(pipe_fd);
+    if (!src || src->kind != FK_PIPE_R) {
+        return -2;
+    }
+    for (int i = 0; i < PASS_SLOTS; i++) {
+        if (!g_pass[i].used || g_pass[i].p != src->p) {
+            continue;
+        }
+        int t = cur_tid();
+        int slot = slot_free(t);
+        if (slot < 0) {
+            return -3;
+        }
+        g_fd[t][slot] = g_pass[i].f;
+        g_fd[t][slot].used = 1;
+        g_pass[i].used = 0;
+        g_pass[i].p = 0;
+        kprintf("[ipc] recvfd: got a handle as fd %d\n", slot + FD_BASE);
+        return slot + FD_BASE;
+    }
+    return -1;
 }
 
 int kfile_unlink(const char *name) {

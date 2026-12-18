@@ -74,6 +74,10 @@ int sched_set_cr3(int i, uint64_t cr3);
 uint64_t sched_cr3(int i);
 void sched_tick(struct regs *r);
 void sched_switch_from(struct regs *r);
+void sched_block_from(struct regs *r, uint64_t chan);
+int sched_wake(uint64_t chan);
+int sched_wake_all(void);
+int sched_blocked(int i);
 void sched_yield(void);
 void sched_sleep(uint64_t ms);
 void sched_exit(void) __attribute__((noreturn));
@@ -188,6 +192,11 @@ int kfile_read(int fd, void *dst, uint32_t len);
 int kfile_write(int fd, const void *src, uint32_t len);
 int kfile_attach_pipe(struct pipe *p, int writing);
 int kfile_kind(int fd);
+struct pipe *kfile_pipe(int fd);
+void kfile_close_all(int tid);
+int kfile_send(int pipe_fd, int fd);
+int kfile_recv(int pipe_fd);
+int kfile_inherit(int fd, int to_tid);
 int kfile_close(int fd);
 int kfile_unlink(const char *name);
 int user_str(uint64_t uva, char *dst, int max);
@@ -248,6 +257,7 @@ void panic_regs(const char *why, struct regs *r) __attribute__((noreturn));
 #define USER_DEMO_STACK_TOP 0x800000ull
 #define USER_ELF_STACK_TOP  0x2000000ull
 #define USER_STACK_BAND     0x10000ull
+#define KBD_CHAN            0x4B4244ull /* "KBD"，键盘等待通道 */
 #define USER_HEAP_BASE      0x3000000ull
 #define USER_HEAP_END       0x3040000ull
 
