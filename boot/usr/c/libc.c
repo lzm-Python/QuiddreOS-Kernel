@@ -53,6 +53,7 @@ long sys_screen_map(void *info) { return sc6(16, (long)info, 0, 0); }
 long sys_screen_release(void) { return sc6(17, 0, 0, 0); }
 long sys_display(void *info) { return sc6(21, (long)info, 0, 0); }
 long sys_tasks(char *buf, int max) { return sc6(22, (long)buf, max, 0); }
+long sys_readdir(char *buf, int max) { return sc6(43, (long)buf, (long)max, 0); }
 long sys_spawn_image(const void *img, unsigned len, const char *args) { return sc6(23, (long)img, len, (long)args); }
 long sys_wait(int tid, int *code) { return sc6(24, tid, (long)code, 0); }
 long sys_wait_nb(int tid, int *code) { return sc6(24, tid, (long)code, 1); } /* 没有就立刻回 -11 */

@@ -27,6 +27,7 @@ long sys_screen_release(void);
 long sys_display(void *info);
 long sys_tasks(char *buf, int max);
 long sys_fs_key(void);
+long sys_readdir(char *buf, int max);
 long sys_spawn_image(const void *img, unsigned len, const char *args);
 long sys_wait(int tid, int *code);
 long sys_wait_nb(int tid, int *code);

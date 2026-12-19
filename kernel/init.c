@@ -45,6 +45,26 @@ static int dead(int tid) {
     return st == 0 || st == 4;
 }
 
+/* b21：命令行版优先——有 kshell.qe 就把屏交给它，没有才回到图形壳 */
+static int start_shell(void) {
+    uint64_t len = 0;
+    if (!kblob_find("kshell.qe", &len)) {
+        return -1;
+    }
+    if (screen_owner() >= 0) {
+        screen_release(screen_owner());
+    }
+    int t = blob_task("kshell.qe", 0, -1);
+    if (t < 0) {
+        kprintf("[init] kshell.qe did not load\n");
+        return -1;
+    }
+    g_wm_tid = t;
+    g_wm_runs++;
+    kprintf("[init] kshell.qe -> task %d (run %d), screen is his\n", t, g_wm_runs);
+    return 0;
+}
+
 static int start_wm(void) {
     if (screen_owner() >= 0) {
         screen_release(screen_owner());
@@ -76,7 +96,9 @@ void init_task(void) {
     g_msd_tid = blob_task("moused.qe", mouse_pipe(), 3);
     kprintf("[init] moused.qe -> task %d\n", g_msd_tid);
 
-    if (start_wm() != 0) {
+    if (start_shell() == 0) {
+        kprintf("[init] console edition: kshell.qe owns the screen\n");
+    } else if (start_wm() != 0) {
         /* 界面拉不起来也不能崩，内核自己活着等下一次 */
         kprintf("[init] no interface, kernel keeps running headless\n");
     }
@@ -87,7 +109,9 @@ void init_task(void) {
                 kprintf("[init] wm.qe is gone, bringing the interface back\n");
                 sched_sleep(200);
             }
-            start_wm();
+            if (start_shell() != 0) {
+                start_wm();
+            }
         }
         if (dead(g_kbd_tid)) {
             g_kbd_tid = blob_task("kbdsvc.qe", keyboard_pipe(), 3);

@@ -2,7 +2,7 @@
 
 Quiddre 自研微内核。从零写的 x86_64 内核，不复用 Linux 代码，只借鉴其分层思路。
 
-当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST、抢占式多任务、内核自己画出的桌面，
+当前版本：**QK 0.2 "Basis"** — 自建四级页表、自建 TSS/IST、抢占式多任务、ring3 命令行（b21）与可选图形壳，
 外加 **QFS 文件系统 + ELF64 加载器**：能跑磁盘上的 ELF，不再只跑写死的机器码。
 
 ## 0.2 已具备
@@ -243,6 +243,19 @@ APIC/IOAPIC 接管中断（8259 退回备用）、内核堆自旋锁、dmesg 环
 - 用户态 `sc4/sc6` 内联汇编改 `"+a"(rax)` + `rcx/r11` clobber。
 - 新增自检程序 `fut.qe`（futex 超时、setprio、args、brk）。
 - 明确不做：真 KASLR（limine 头版本过老、内核非 PIE）、SMP/APIC-IOAPIC、USB/AHCI/网卡 —— 都是 0.3 的独立批次。
+
+## 第二十批：命令行版——shell 搬进 ring3
+
+用户拍的板：内核里不许带界面，命令行版也得是 QK 自己跑起来的，不是 Linux 底座。
+
+- 新增 `boot/usr/c/kshell.c`（`kshell.qe`）：全屏字符 shell，`sys_screen_map` 拿整块帧缓冲，
+  8x16 点阵自己点，光标自己画，滚屏自己搬，内核一帧不画。
+- 命令：`ls` / `cat FILE` / `write FILE TXT` / `rm FILE` / `run FILE [ARGS]` / `tasks` / `time` /
+  `pci` / `dmesg` / `ver` / `clear` / `power off|reboot` / `quit` / `help`。
+- 文件全走 ring3 服务：连 `fsd.qe` 的 `fs.req` / `fs.rep`，内核里没有 `open`/`read`（返回 ENOSYS 是设计）。
+- `init` 改成「有 `kshell.qe` 就先把屏交给它，没有才回 `wm.qe`」，崩溃一样自动拉起。
+- 顶栏固定显示 `QUIDDRE VEK OS 0.2 | QK 0.2 (BASIS) | RING3 SHELL`，开机 banner 出自 shell 自己。
+- 顺带补了 `readdir` 系统调用（43）和 `qfs_list_names`，给内核侧自检留个口子；shell 的 `ls` 走的是 fs 服务。
 
 ## 版权
 

@@ -293,6 +293,7 @@ struct qfs_entry { /* 64 B，和 tools/mkfs_qfs.py 逐字节对齐 */
 enum { QFS_NONE = 0, QFS_ATA = 1, QFS_MEM = 2 };
 
 int qfs_backend(void);
+int qfs_list_names(char *buf, int max); /* b21：给 shell 的 ls 用，静默抄表 */
 uint32_t qfs_files(void);
 uint32_t qfs_total_sectors(void);
 

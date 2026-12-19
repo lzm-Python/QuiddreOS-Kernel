@@ -879,6 +879,27 @@ void syscall_dispatch(struct regs *r) {
         r->rax = ((uint64_t)hi << 32) | lo;
         return;
     }
+    case 43: { /* readdir(buf, max)：把内存盘的文件名表抄给用户，返回字节数；给 shell 的 ls */
+        int max = (int)r->rsi;
+        if (max <= 0 || max > 16384) {
+            max = 16384;
+        }
+        uint64_t pml4 = sched_cr3(sched_current());
+        if (!pml4) {
+            r->rax = (uint64_t)-11;
+            return;
+        }
+        char *tmp = (char *)kmalloc((uint64_t)max);
+        if (!tmp) {
+            r->rax = (uint64_t)-12;
+            return;
+        }
+        int got = qfs_list_names(tmp, max);
+        int err = vmm_copy_to_user(pml4, r->rdi, tmp, got);
+        kfree(tmp);
+        r->rax = err < 0 ? (uint64_t)-14 : (uint64_t)got;
+        return;
+    }
     case 33: { /* brk(addr)：堆顶，按需分页，返回可用上限 */
         uint64_t want = r->rdi;
         if (want == 0 || want > USER_HEAP_END) {

@@ -284,6 +284,48 @@ int fs_service_start(const void *ramdisk, uint64_t ramdisk_len) {
 /* ---------- 原来 qfs.c 的那套 API，现在全是 RPC ---------- */
 
 int qfs_mounted(void) { return g_ready && g_backend != QFS_NONE; }
+
+/* b21：把表里的文件名按 "名字 大小\n" 抄出来，给上层的 shell 做 ls。
+ * 表本身在内核里（fsd.qe 起来时整表读进 g_table），所以不用再走一次 RPC。 */
+int qfs_list_names(char *buf, int max) {
+    int n = 0;
+    if (!g_ready || !buf || max <= 0) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < g_files && i < FS_MAX_FILES; i++) {
+        const char *nm = g_table[i].name;
+        if (!nm[0]) {
+            continue;
+        }
+        int ln = 0;
+        while (ln < 39 && nm[ln]) {
+            ln++;
+        }
+        if (n + ln + 14 >= max) {
+            break;
+        }
+        for (int k = 0; k < ln; k++) {
+            buf[n++] = nm[k];
+        }
+        buf[n++] = ' ';
+        uint32_t sz = g_table[i].size;
+        char tmp[12];
+        int tl = 0;
+        if (sz == 0) {
+            tmp[tl++] = '0';
+        }
+        while (sz > 0) {
+            tmp[tl++] = (char)('0' + (sz % 10));
+            sz /= 10;
+        }
+        while (tl > 0) {
+            buf[n++] = tmp[--tl];
+        }
+        buf[n++] = '\n';
+    }
+    return n;
+}
+
 int qfs_backend(void) { return g_backend; }
 uint32_t qfs_files(void) { return g_files; }
 uint32_t qfs_total_sectors(void) { return g_total; }
