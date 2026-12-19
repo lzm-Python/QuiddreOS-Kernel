@@ -28,6 +28,7 @@ long sys_tasks(char *buf, int max);
 long sys_fs_key(void);
 long sys_spawn_image(const void *img, unsigned len, const char *args);
 long sys_wait(int tid, int *code);
+long sys_wait_nb(int tid, int *code);
 long sys_setprio(int tid, int prio);
 long sys_futex(int *addr, int op, int val, int ms);
 long sys_args(char *buf, int max);

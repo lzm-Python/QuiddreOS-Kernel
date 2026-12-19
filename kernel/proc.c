@@ -560,16 +560,41 @@ void syscall_dispatch(struct regs *r) {
             r->rax = (uint64_t)(((uint64_t)i << 8) | (uint64_t)(code & 0xFF));
             return;
         }
+        if (r->rdx) { /* 非阻塞：没得收就直接说没有 */
+            r->rax = (uint64_t)(int64_t)-11;
+            return;
+        }
         /* 没死透就睡在这个通道上，由 sched_exit 叫醒 */
         sched_block_from(r, sched_wait_chan());
         r->rax = (uint64_t)(int64_t)-11; /* EAGAIN：醒来重试 */
         return;
     }
-    case 25: { /* setprio(p)：0..3，越大越优先 */
-        r->rax = (uint64_t)(int64_t)sched_set_prio((int)sched_current(), (int)r->rdi);
+    case 25: { /* setprio(tid, prio)：tid<=0 就是自己；动别人要管理能力 */
+        int me = sched_current();
+        int tid = (int)r->rdi;
+        if (tid <= 0) {
+            tid = me;
+        }
+        if (tid != me && !cap_admin_allowed(me)) {
+            r->rax = (uint64_t)(int64_t)-1; /* EPERM */
+            return;
+        }
+        r->rax = (uint64_t)(int64_t)sched_set_prio(tid, (int)r->rsi);
         return;
     }
     case 26: { /* futex(addr, op, val, ms)：op 0 睡，op 1 叫 */
+        int me0 = (int)sched_current();
+        int pend = sched_futex_state(me0, -1);
+        if (pend == 2) { /* 上一次阻塞被叫醒，重试到这儿直接给结果 */
+            sched_futex_state(me0, 0);
+            r->rax = 0;
+            return;
+        }
+        if (pend == 3) { /* 上一次是超时 */
+            sched_futex_state(me0, 0);
+            r->rax = (uint64_t)(int64_t)-11;
+            return;
+        }
         uint64_t pml4 = sched_cr3((int)sched_current());
         if (!pml4) {
             r->rax = (uint64_t)(int64_t)-1;
@@ -587,8 +612,10 @@ void syscall_dispatch(struct regs *r) {
                 r->rax = 0; /* 值变了，说明别人已经处理过 */
                 return;
             }
-            sched_block_from(r, chan);
-            r->rax = 0;
+            uint64_t ms = r->r10;
+            sched_futex_state(me0, 1);
+            r->rip -= 2; /* 和 pipe 读一样：醒过来重发这次调用，再拿结果 */
+            sched_block_timed_from(r, chan, ms);
             return;
         }
         r->rax = (uint64_t)sched_wake(chan);

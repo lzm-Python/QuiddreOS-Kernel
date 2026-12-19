@@ -31,6 +31,9 @@ struct task {
     int parent;    /* 谁 spawn 的我，-1 = 内核 */
     int exit_code; /* 死掉之后留在这儿，等父进程 wait 收走 */
     int prio;      /* 0 最低，3 最高；同优先级轮转 */
+    int futex_state; /* 0 没在等, 1 等着的, 2 被叫醒, 3 超时：让重试的 syscall 直接拿结果 */
+    int timed;     /* 这次阻塞带超时（futex 这类），到点自己变可运行 */
+    int timed_out; /* 上一轮阻塞是被超时放出来的，不是被人叫醒的 */
     char args[64]; /* spawn_image 传进来的一行参数 */
 };
 
@@ -219,6 +222,15 @@ void sched_switch_from(struct regs *r) {
         if (t->state == T_SLEEPING && now >= t->wake) {
             t->state = T_RUNNABLE; /* 睡够了自己变回可运行；带通道的等一次唤醒通知 */
         }
+        if (t->state == T_BLOCKED && t->timed && now >= t->wake) {
+            t->state = T_RUNNABLE; /* futex 到点：算超时，不算被人叫醒 */
+            t->chan = 0;
+            t->timed = 0;
+            t->timed_out = 1;
+            if (t->futex_state == 1) {
+                t->futex_state = 3;
+            }
+        }
         if (t->state == T_RUNNABLE && t->prio > best) {
             best = t->prio;
             next = k;
@@ -291,6 +303,46 @@ void sched_block_from(struct regs *r, uint64_t chan) {
     sched_switch_from(r);
 }
 
+/* 带超时的阻塞：futex 用。ms == 0 就当普通阻塞。 */
+void sched_block_timed_from(struct regs *r, uint64_t chan, uint64_t ms) {
+    if (g_current < 0) {
+        return;
+    }
+    struct task *cur = &g_tasks[g_current];
+    cur->chan = chan;
+    cur->timed_out = 0;
+    if (ms == 0) {
+        cur->timed = 0;
+        cur->state = T_BLOCKED;
+    } else {
+        cur->timed = 1;
+        cur->wake = timer_ticks() + ms;
+        cur->state = T_BLOCKED;
+    }
+    sched_switch_from(r);
+}
+
+int sched_futex_state(int i, int set) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return 0;
+    }
+    int old = g_tasks[i].futex_state;
+    if (set >= 0) {
+        g_tasks[i].futex_state = set;
+    }
+    return old;
+}
+
+/* 上一轮阻塞是不是超时放出来的 */
+int sched_timed_out(void) {
+    if (g_current < 0) {
+        return 0;
+    }
+    int v = g_tasks[g_current].timed_out;
+    g_tasks[g_current].timed_out = 0;
+    return v;
+}
+
 /* 系统调用里睡 ms 毫秒：直接把任务标成睡眠再让出，回来就是"睡完了"，
  * 不需要 rip-2 那套重试（这次系统调用已经算完成）。 */
 void sched_sleep_from(struct regs *r, uint64_t ms) {
@@ -310,6 +362,11 @@ int sched_wake(uint64_t chan) {
         struct task *t = &g_tasks[i];
         if ((t->state == T_BLOCKED || t->state == T_SLEEPING) && t->chan == chan) {
             t->chan = 0;
+            t->timed = 0;
+            t->timed_out = 0;
+            if (t->futex_state == 1) {
+                t->futex_state = 2; /* 被叫醒：重试的 futex 直接回 0 */
+            }
             t->state = T_RUNNABLE;
             t->slice = SLICE_TICKS;
             n++;

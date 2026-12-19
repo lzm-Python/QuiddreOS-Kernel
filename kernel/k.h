@@ -40,6 +40,9 @@ uint64_t sched_cr3(int i);
 void sched_tick(struct regs *r);
 void sched_switch_from(struct regs *r);
 void sched_block_from(struct regs *r, uint64_t chan);
+void sched_block_timed_from(struct regs *r, uint64_t chan, uint64_t ms);
+int sched_timed_out(void);
+int sched_futex_state(int tid, int set);
 void sched_sleep_from(struct regs *r, uint64_t ms);
 int sched_wake(uint64_t chan);
 int sched_wake_all(void);
@@ -112,6 +115,10 @@ void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
 #define VMM_UP_RW (1ull << 0)
 #define VMM_UP_X  (1ull << 1)
 #define VMM_UP_NX (1ull << 2)
+/* SMAP 开窗：只有内核真的要碰用户虚拟地址时才用；本内核默认走 hhdm，不碰 */
+#define stac() __asm__ volatile("stac" ::: "memory")
+#define clac() __asm__ volatile("clac" ::: "memory")
+
 void vmm_map_user_flags(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
 void vmm_map_user_shared(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
 void vmm_destroy_space(uint64_t pml4_phys);

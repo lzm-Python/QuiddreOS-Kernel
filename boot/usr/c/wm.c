@@ -173,6 +173,7 @@ static char out[OUT_LINES][64];
 static int out_n;
 static char lbuf[2048];
 static char fbuf[4096];
+static char g_img[65536]; /* run 用：整份 .qe 读进来再交给内核装载 */
 
 /* 一行最多 50 列，超了就折到下一行，别被 63 字节的行缓冲截断 */
 static void push_line(const char *s) {
@@ -515,7 +516,28 @@ static void run_line(void) {
         int rc = fs_call2(FS_OP_DEL, line + 3, 0, 0, g_admin, 0, 0, 0);
         push_out(rc == 0 ? "REMOVED" : (rc == -13 ? "RM: NOT ALLOWED" : "RM: FAILED"));
     } else if (line[0] == 'r' && line[1] == 'u' && line[2] == 'n' && line[3] == ' ') {
-        long t = sys_spawn(line + 4, -1);
+        /* run FILE [ARGS]：先把镜像整份读进来，再 spawn_image 带参数起 */
+        const char *nm = line + 4;
+        char pname[41];
+        int pk = 0;
+        while (nm[pk] && nm[pk] != ' ' && pk < 39) {
+            pname[pk] = nm[pk];
+            pk++;
+        }
+        pname[pk] = 0;
+        const char *pargs = (nm[pk] == ' ') ? nm + pk + 1 : "";
+        int total = 0;
+        for (int off = 0; off + 3000 <= (int)sizeof(g_img); off += 3000) {
+            int n = fs_call(FS_OP_READ, pname, (unsigned int)off, 3000, g_img + off, 3000);
+            if (n <= 0) {
+                break;
+            }
+            total += n;
+            if (n < 3000) {
+                break;
+            }
+        }
+        long t = total > 0 ? sys_spawn_image(g_img, (unsigned)total, pargs) : -4;
         char b[48];
         int j = 0;
         const char *w = "TASK ";
@@ -750,6 +772,31 @@ int main(void) {
     int rec[4];
     unsigned t = 0;
     while (!g_quit) {
+        /* 子进程收尸：死一个报一个，不阻塞 */
+        for (int rnd = 0; rnd < 4; rnd++) {
+            int ec = 0;
+            long reaped = sys_wait_nb(-1, &ec);
+            if (reaped <= 0) {
+                break;
+            }
+            char b[48];
+            int j = 0;
+            const char *w0 = "EXIT TASK ";
+            while (*w0) { b[j++] = *w0++; }
+            int tid = (int)(reaped >> 8);
+            b[j++] = (char)('0' + (tid / 10) % 10);
+            b[j++] = (char)('0' + tid % 10);
+            const char *w1 = " CODE ";
+            while (*w1) { b[j++] = *w1++; }
+            if (ec < 0) {
+                b[j++] = '-';
+                ec = -ec;
+            }
+            b[j++] = (char)('0' + (ec / 10) % 10);
+            b[j++] = (char)('0' + ec % 10);
+            b[j] = 0;
+            push_out(b);
+        }
         /* 键盘：一条一个字符 */
         if (kfd >= 0) {
             for (;;) {

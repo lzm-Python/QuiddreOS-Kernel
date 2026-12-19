@@ -228,6 +228,16 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - wm 终端新增 `time` / `pci` / `power off` / `power reboot`。
 - 修：W^X 把 `.data` 锁成只读导致 wm 启动即 `#PF`（重切用户链接脚本成两个 PT_LOAD）；授权字 32 位对 16 位比较永远不等；`pci.c` 的 `"\n"` 字面量；清壳时误删 `fs_call`。
 
+## 第十八批：把上一批的口子缝上
+
+- `futex` 超时接通：任务加 `futex_state`，`sched_block_timed_from` 带超时；**返回必须走 `rip -= 2` 重试**，否则阻塞回来的 `rax` 是调用号（实测拿到 26）。
+- `sys_setprio(tid, prio)`：`tid<=0` 是自己，动别人要 `wm`/`init` 的管理能力。
+- wm 的 `run FILE [ARGS]` 改成「fs 分块读整份镜像 → `spawn_image` → 带参数」，主循环用 `sys_wait_nb` 收尸并打印 `EXIT TASK nn CODE xx`。
+- `enable_smap()`：`CPUID.(7,0):EBX[20]` 支持才开 `CR4[21]`；内核本来只通过 HHDM 物理地址碰用户页，不需要满屏 `stac/clac`。
+- 用户态 `sc4/sc6` 内联汇编改 `"+a"(rax)` + `rcx/r11` clobber。
+- 新增自检程序 `fut.qe`（futex 超时、setprio、args、brk）。
+- 明确不做：真 KASLR（limine 头版本过老、内核非 PIE）、SMP/APIC-IOAPIC、USB/AHCI/网卡 —— 都是 0.3 的独立批次。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

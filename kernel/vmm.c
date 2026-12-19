@@ -97,10 +97,27 @@ static void enable_smep(void) {
     kprintf("[vmm] smep on\n");
 }
 
+/* 第十七批安全层追加：SMAP —— 内核态碰用户页要显式开窗（stac/clac）。
+ * 内核里所有用户内存访问都已经走 hhdm 物理地址，所以这里只需要把开关打开。 */
+static void enable_smap(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+    if (!(b & (1u << 20))) { /* CPUID.(7,0):EBX[20] = SMAP */
+        kprintf("[vmm] smap: cpu does not expose it, skipped\n");
+        return;
+    }
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ull << 21);
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
+    kprintf("[vmm] smap on\n");
+}
+
 void vmm_init(void) {
     g_hhdm = hhdm_offset();
     enable_nx();
     enable_smep();
+    enable_smap();
 
     /* everything RAM, plus the framebuffer which lives up in MMIO space */
     uint64_t top = pmm_highest_usable();

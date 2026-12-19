@@ -4,9 +4,12 @@ static void console_write(const char *b, size_t n);
 
 
 static inline long sc6(long n, long a, long b, long c) {
-    long r;
-    __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "memory");
-    return r;
+    register long rax __asm__("rax") = n;
+    __asm__ volatile("int $0x80"
+                     : "+a"(rax)
+                     : "D"(a), "S"(b), "d"(c)
+                     : "memory", "rcx", "r11");
+    return rax;
 }
 
 /* 第十七批：用户态也开栈保护，守卫和失败处理由 libc 提供 */
@@ -17,6 +20,16 @@ void __stack_chk_fail(void) {
     sc6(2, 127, 0, 0); /* exit(127) */
     for (;;) {
     }
+}
+
+static inline long sc4(long n, long a, long b, long c, long d) {
+    register long rax __asm__("rax") = n;
+    register long r10 __asm__("r10") = d; /* 第 4 个参数固定走 r10 */
+    __asm__ volatile("int $0x80"
+                     : "+a"(rax)
+                     : "D"(a), "S"(b), "d"(c), "r"(r10)
+                     : "memory", "rcx", "r11");
+    return rax;
 }
 
 long sys_write(int fd, const void *buf, size_t len) { return sc6(1, fd, (long)buf, (long)len); }
@@ -40,8 +53,9 @@ long sys_display(void *info) { return sc6(21, (long)info, 0, 0); }
 long sys_tasks(char *buf, int max) { return sc6(22, (long)buf, max, 0); }
 long sys_spawn_image(const void *img, unsigned len, const char *args) { return sc6(23, (long)img, len, (long)args); }
 long sys_wait(int tid, int *code) { return sc6(24, tid, (long)code, 0); }
-long sys_setprio(int tid, int prio) { return sc6(25, tid, prio, 0); }
-long sys_futex(int *addr, int op, int val, int ms) { return sc6(26, (long)addr, op, ((long)val << 16) | (ms & 0xFFFF)); }
+long sys_wait_nb(int tid, int *code) { return sc6(24, tid, (long)code, 1); } /* 没有就立刻回 -11 */
+long sys_setprio(int tid, int prio) { return sc6(25, tid, prio, 0); } /* tid<=0 表示自己 */
+long sys_futex(int *addr, int op, int val, int ms) { return sc4(26, (long)addr, op, (long)val, (long)ms); }
 long sys_args(char *buf, int max) { return sc6(27, (long)buf, max, 0); }
 long sys_time(void *t) { return sc6(28, (long)t, 0, 0); }
 long sys_power(int mode) { return sc6(29, mode, 0, 0); }
