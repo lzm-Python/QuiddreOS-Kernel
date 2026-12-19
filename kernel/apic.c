@@ -25,9 +25,6 @@ static volatile uint32_t *g_ioapic;
 static int g_on;
 static int g_irq_gsi[16];
 
-static uint32_t lapic_read(uint32_t off) {
-    return g_lapic[off / 4];
-}
 
 static void lapic_write(uint32_t off, uint32_t v) {
     g_lapic[off / 4] = v;

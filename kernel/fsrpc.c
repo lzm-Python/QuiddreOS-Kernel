@@ -19,7 +19,6 @@
 #define FS_WIN_PGS  16                 /* 64 KiB 窗口 */
 #define FS_WIN_BYTES (FS_WIN_PGS * 4096u)
 #define FS_MOD_VA   0x6000000ull       /* ISO 里的 qfs.img 模块，喂给服务当内存盘 */
-#define FS_MAX_FILES 128
 
 /* 请求/答复结构必须和 boot/usr/c/fsd.c 里的逐字节一致 */
 struct fsreq {

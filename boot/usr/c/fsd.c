@@ -26,9 +26,9 @@
 
 #define QFS_MAGIC     0x31534651u
 #define QFS_TABLE_SEC 1
-#define QFS_TABLE_LEN 16
-#define QFS_MAX_FILES 128
-#define QFS_DATA_SEC  64
+#define QFS_TABLE_LEN 64 /* b20：表 512 项 x 64 B = 32 KiB */
+#define QFS_MAX_FILES 512
+#define QFS_DATA_SEC  128
 
 #define WIN_VA  ((volatile unsigned char *)0x5000000)
 #define WIN_BYTES (64u * 1024u)

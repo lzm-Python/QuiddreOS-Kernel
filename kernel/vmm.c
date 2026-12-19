@@ -273,6 +273,12 @@ uint64_t vmm_user_phys(uint64_t virt) {
     if ((e & PTE_P) == 0) {
         return 0;
     }
+    /* b20：内核替用户拷数据时，只认真正属于用户的页。
+     * 用户 CR3 里也挂着内核堆、MMIO 那些 4 KiB 映射，少了这一句，
+     * ring3 传个内核地址进来就能把内核堆当自己的缓冲区读写了。 */
+    if ((e & PTE_U) == 0) {
+        return 0;
+    }
     return (e & PTE_ADDR) | (virt & 0xFFF);
 }
 
@@ -419,29 +425,13 @@ uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt) {
     if ((e & PTE_P) == 0) {
         return 0;
     }
+    /* b20：内核替用户拷数据时，只认真正属于用户的页。
+     * 用户 CR3 里也挂着内核堆、MMIO 那些 4 KiB 映射，少了这一句，
+     * ring3 传个内核地址进来就能把内核堆当自己的缓冲区读写了。 */
+    if ((e & PTE_U) == 0) {
+        return 0;
+    }
     return (e & PTE_ADDR) | (virt & 0xFFF);
-}
-
-/* b19：往用户区拷时，堆段还没碰过的页按需补上，别让 copy_to_user 半路失败 */
-static uint64_t ensure_user_page(uint64_t pml4, uint64_t va) {
-    uint64_t page = va & ~0xFFFull;
-    uint64_t pa = vmm_user_phys_at(pml4, page);
-    if (pa) {
-        return pa;
-    }
-    if (page < USER_HEAP_BASE || page >= USER_HEAP_END) {
-        return 0;
-    }
-    uint64_t phys = pmm_alloc_page();
-    if (!phys) {
-        return 0;
-    }
-    uint8_t *z = (uint8_t *)(phys + g_hhdm);
-    for (int i = 0; i < 4096; i++) {
-        z[i] = 0;
-    }
-    vmm_map_user_flags(pml4, page, phys, VMM_UP_RW | VMM_UP_NX);
-    return phys;
 }
 
 /* 把一段用户内存当成内核可读的指针：一次一页，够 syscall 拷参数用 */

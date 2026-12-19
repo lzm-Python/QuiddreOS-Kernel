@@ -3,8 +3,8 @@
 
 Layout (must match kernel/qfs.c byte for byte):
   sector 0        superblock, 512 B
-  sector 1..16    file table, 128 entries x 64 B
-  sector 64..     file data, each file contiguous
+  sector 1..64    file table, 512 entries x 64 B
+  sector 128..    file data, each file contiguous
 
 entry (64 B):
   char name[40], u32 start_sector, u32 size, u32 flags (1=exec), u32 pad[3]
@@ -16,15 +16,15 @@ import sys
 
 SECTOR = 512
 TABLE_SECTOR = 1
-TABLE_SECTORS = 16
-DATA_SECTOR = 64
-MAX_FILES = 128
+TABLE_SECTORS = 64
+DATA_SECTOR = 128
+MAX_FILES = 512
 MAGIC = 0x31534651  # "QFS1"
 
 
 def build(out_path, size_mb, files):
     if len(files) > MAX_FILES:
-        sys.exit("too many files for a 128-entry table")
+        sys.exit("too many files for a 512-entry table")
     total = size_mb * 1024 * 1024
     img = bytearray(total)
 

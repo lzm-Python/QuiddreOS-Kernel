@@ -127,13 +127,6 @@ static void frame(int x, int y, int w, int h, unsigned c, int th) {
     fill(x + w - th, y, th, h, c);
 }
 
-static int slen(const char *s) {
-    int n = 0;
-    while (s[n]) {
-        n++;
-    }
-    return n;
-}
 
 /* ---------------- 窗口 ---------------- */
 
@@ -144,9 +137,10 @@ struct win {
 };
 
 static struct win wins[2];
+static int g_menu;        /* 开始菜单展开 */
+static int g_min[2];      /* 窗口最小化 */
 static int order[2] = { 1, 0 }; /* 后面的是顶层，终端默认在前 */
 
-static struct win *top(void) { return &wins[order[1]]; }
 
 static void raise_win(int i) {
     if (order[1] == i) {
@@ -671,6 +665,13 @@ static void run_line(void) {
     } else if (same(line, "mkfs")) {
         int rc = fs_call2(FS_OP_MKFS, 0, 0, 0, g_admin, 0, 0, 0);
         push_out(rc == 0 ? "QFS FORMATTED" : (rc == -13 ? "MKFS: NOT ALLOWED" : "MKFS: FAILED"));
+    } else if (same(line, "menu")) {
+        g_menu = !g_menu;
+        push_out(g_menu ? "START MENU OPEN" : "START MENU CLOSED");
+    } else if (same(line, "desk")) {
+        g_min[0] = 1;
+        g_min[1] = 1;
+        push_out("WINDOWS MINIMIZED, DESKTOP VISIBLE");
     } else if (same(line, "dmesg")) {
         char *lg = (char *)malloc(4096);
         if (!lg) {
@@ -751,6 +752,179 @@ static void run_line(void) {
 static int cx = 640, cy = 400, cbtn, prev_btn;
 static int drag = -1, drag_dx, drag_dy;
 
+/* ---------------- b20：桌面层 ---------------- */
+
+#define TB_H 40          /* 任务栏高度 */
+#define ICON_N 4
+#define ICON_X 24
+#define ICON_Y0 64
+#define ICON_DY 92
+#define ICON_S 76
+
+static int g_icon_sel = -1;
+static char g_clock[10] = "--:--:--";
+
+static const char *icon_name(int i) {
+    switch (i) {
+    case 0: return "TERMINAL";
+    case 1: return "INPUT";
+    case 2: return "SYSTEM";
+    case 3: return "SELFTEST";
+    default: return "";
+    }
+}
+
+static void clock_update(void) {
+    int v[8];
+    if (sys_time(v) < 0) {
+        return;
+    }
+    int hh = v[3] + 8; /* RTC 走 UTC，界面按东八区显示 */
+    if (hh >= 24) {
+        hh -= 24;
+    }
+    int k = 0;
+    g_clock[k++] = (char)('0' + (hh / 10) % 10);
+    g_clock[k++] = (char)('0' + hh % 10);
+    g_clock[k++] = ':';
+    g_clock[k++] = (char)('0' + (v[4] / 10) % 10);
+    g_clock[k++] = (char)('0' + v[4] % 10);
+    g_clock[k++] = ':';
+    g_clock[k++] = (char)('0' + (v[5] / 10) % 10);
+    g_clock[k++] = (char)('0' + v[5] % 10);
+    g_clock[k] = 0;
+}
+
+static void do_cmd(const char *s) {
+    g_menu = 0;
+    g_min[0] = 0;
+    raise_win(0);
+    int i = 0;
+    while (s[i] && i < 78) {
+        line[i] = s[i];
+        i++;
+    }
+    line[i] = 0;
+    llen = i;
+    run_line();
+}
+
+static void menu_pick(int i) {
+    switch (i) {
+    case 0: g_menu = 0; g_min[0] = 0; raise_win(0); break;
+    case 1: g_menu = 0; g_min[1] = 0; raise_win(1); break;
+    case 2: do_cmd("tasks"); break;
+    case 3: do_cmd("dmesg"); break;
+    case 4: do_cmd("mmap"); break;
+    case 5: do_cmd("run thr.qe"); break;
+    case 6: g_menu = 0; g_quit = 1; break;
+    default: break;
+    }
+}
+
+static void icon_open(int i) {
+    switch (i) {
+    case 0: g_min[0] = 0; raise_win(0); break;
+    case 1: g_min[1] = 0; raise_win(1); break;
+    case 2: do_cmd("tasks"); break;
+    case 3: do_cmd("run thr.qe"); break;
+    default: break;
+    }
+}
+
+static void draw_icons(void) {
+    for (int i = 0; i < ICON_N; i++) {
+        int x = ICON_X, y = ICON_Y0 + i * ICON_DY;
+        unsigned bg = (g_icon_sel == i) ? 0x1E3358 : 0x14203A;
+        fill(x, y, ICON_S, ICON_S, bg);
+        frame(x, y, ICON_S, ICON_S, (g_icon_sel == i) ? 0x4FA8FF : 0x2C4066, 1);
+        /* 每种图标一个简单图形，不依赖图片资源 */
+        if (i == 0) {
+            fill(x + 14, y + 16, 48, 34, 0x0B1220);
+            fill(x + 14, y + 16, 48, 3, 0x4FA8FF);
+            text(x + 20, y + 26, ">_", 2, 0x9FD0FF);
+        } else if (i == 1) {
+            fill(x + 22, y + 14, 32, 44, 0x0B1220);
+            text(x + 34, y + 22, "I", 2, 0x58D68D);
+        } else if (i == 2) {
+            fill(x + 16, y + 20, 44, 28, 0x0B1220);
+            fill(x + 16, y + 20, 44, 4, 0xE8C46A);
+            text(x + 22, y + 30, "SYS", 2, 0xE8C46A);
+        } else {
+            fill(x + 18, y + 18, 40, 40, 0x0B1220);
+            text(x + 26, y + 28, "OK", 2, 0x58D68D);
+        }
+        int n = 0;
+        const char *p = icon_name(i);
+        char lb[12];
+        while (*p && n < 11) { lb[n++] = *p++; }
+        lb[n] = 0;
+        text(x, y + ICON_S + 4, lb, 1, (g_icon_sel == i) ? 0xDCE8FF : 0x8FB4E8);
+    }
+}
+
+static void draw_taskbar(void) {
+    int y = H - TB_H;
+    fill(0, y, W, TB_H, 0x0E1828);
+    fill(0, y, W, 1, 0x22304A);
+    /* 开始按钮 */
+    fill(8, y + 7, 88, 26, g_menu ? 0x2C5C96 : 0x1B2E4E);
+    frame(8, y + 7, 88, 26, g_menu ? 0x6FB6FF : 0x2C4066, 1);
+    fill(14, y + 12, 16, 16, 0x4FA8FF);
+    fill(17, y + 16, 10, 2, 0x08101C);
+    fill(17, y + 20, 6, 2, 0x08101C);
+    text(40, y + 14, "START", 2, 0xDCE8FF);
+    /* 任务按钮 */
+    for (int i = 0; i < 2; i++) {
+        int bx = 104 + i * 120;
+        fill(bx, y + 7, 112, 26, (order[1] == i && !g_min[i]) ? 0x20365A : 0x141F36);
+        frame(bx, y + 7, 112, 26, 0x2C4066, 1);
+        text(bx + 10, y + 14, i == 0 ? "TERMINAL" : "INPUT", 2,
+             g_min[i] ? 0x5C6E8C : 0xDCE8FF);
+    }
+    /* 时钟 */
+    int cw = 88;
+    fill(W - cw - 8, y + 7, cw, 26, 0x141F36);
+    frame(W - cw - 8, y + 7, cw, 26, 0x2C4066, 1);
+    text(W - cw - 4, y + 14, g_clock, 2, 0x9FD0FF);
+}
+
+#define MENU_W 250
+#define MENU_ITEM 26
+#define MENU_N 7
+static const char *menu_name(int i) {
+    switch (i) {
+    case 0: return "TERMINAL";
+    case 1: return "INPUT MONITOR";
+    case 2: return "TASK LIST";
+    case 3: return "KERNEL DMESG";
+    case 4: return "MMAP TEST";
+    case 5: return "SELFTEST (THR.QE)";
+    case 6: return "QUIT WM";
+    default: return "";
+    }
+}
+
+static void draw_menu(void) {
+    if (!g_menu) {
+        return;
+    }
+    int h = 24 + MENU_N * MENU_ITEM + 6; /* 标题栏 24 + 条目 + 底边距 */
+    int x = 8, y = H - TB_H - 8 - h;
+    fill(x, y, MENU_W, h, 0x101C30);
+    frame(x, y, MENU_W, h, 0x4FA8FF, 1);
+    fill(x, y, MENU_W, 22, 0x1B2E4E);
+    text(x + 10, y + 6, "QUIDDRE VEK OS", 2, 0xDCE8FF);
+    for (int i = 0; i < MENU_N; i++) {
+        int iy = y + 24 + i * MENU_ITEM;
+        int hot = (cx >= x && cx < x + MENU_W && cy >= iy && cy < iy + MENU_ITEM);
+        if (hot) {
+            fill(x + 2, iy, MENU_W - 4, MENU_ITEM, 0x1E3358);
+        }
+        text(x + 12, iy + 5, menu_name(i), 2, hot ? 0xFFFFFF : 0xBFD4F2);
+    }
+}
+
 static void draw_cursor(void) {
     /* 实心三角箭头：(0,0) (0,13) (9,9)，外加深色描边 */
     for (int y = 0; y < 14; y++) {
@@ -777,13 +951,14 @@ int main(void) {
     base = (unsigned *)(SCR_VA + (unsigned long)OF * 4);
     printf("[wm] screen %dx%d pitch %d\n", W, H, PT);
 
-    wins[0].x = 40;  wins[0].y = 60;  wins[0].w = 640; wins[0].h = 660;
+    wins[0].x = 120; wins[0].y = 40;  wins[0].w = 620; wins[0].h = 660;
     wins[0].title = "TERMINAL - USER SPACE"; wins[0].accent = 0x4FA8FF;
-    wins[1].x = 820; wins[1].y = 80;  wins[1].w = 410; wins[1].h = 300;
+    wins[1].x = 810; wins[1].y = 40;  wins[1].w = 430; wins[1].h = 300;
     wins[1].title = "INPUT"; wins[1].accent = 0x58D68D;
 
     cx = W / 2;
     cy = H / 2;
+    clock_update();
 
     /* 驱动是 ring3 服务，界面按名字连上去；连不上就先空转等 */
     int kfd = -1, mfd = -1;
@@ -817,9 +992,9 @@ int main(void) {
         sys_set_nonblock(mfd, 1);
     }
 
-    push_out("STANDALONE WM.QE, RING3");
-    push_out("TYPE HELP AND PRESS ENTER");
-    push_out("CLICK A TITLE BAR TO FOCUS");
+    push_out("QUIDDRE VEK OS 0.2 - DESKTOP SHELL");
+    push_out("DOUBLE-CLICK A DESKTOP ICON");
+    push_out("START MENU OR TYPE HELP");
 
     static char con_line[80];
     int con_len = 0;
@@ -907,24 +1082,81 @@ int main(void) {
             }
         }
 
-        /* 按下：先判焦点，再判要不要拖 */
+        /* 按下：菜单 > 任务栏 > 桌面图标 > 窗口 */
         if ((cbtn & 1) && !(prev_btn & 1)) {
-            int i = order[1];
-            if (hit_title(&wins[i], cx, cy)) {
-                drag = i;
-                drag_dx = cx - wins[i].x;
-                drag_dy = cy - wins[i].y;
-            } else if (hit_body(&wins[i], cx, cy)) {
-                raise_win(i);
-            } else {
-                int j = order[0];
-                if (hit_title(&wins[j], cx, cy)) {
-                    raise_win(j);
-                    drag = j;
-                    drag_dx = cx - wins[j].x;
-                    drag_dy = cy - wins[j].y;
-                } else if (hit_body(&wins[j], cx, cy)) {
-                    raise_win(j);
+            int used = 0;
+            if (g_menu) {
+                int mh = 24 + MENU_N * MENU_ITEM + 6;
+                int mx = 8, my = H - TB_H - 8 - mh;
+                if (cx >= mx && cx < mx + MENU_W && cy >= my && cy < my + mh) {
+                    int idx = (cy - (my + 24)) / MENU_ITEM;
+                    if (idx >= 0 && idx < MENU_N) {
+                        menu_pick(idx);
+                    }
+                } else {
+                    g_menu = 0;
+                }
+                used = 1;
+            }
+            if (!used && cy >= H - TB_H) {
+                if (cx >= 8 && cx < 96) {
+                    g_menu = !g_menu;
+                } else if (cx >= 104 && cx < 216) {
+                    g_min[0] = 0;
+                    raise_win(0);
+                } else if (cx >= 224 && cx < 336) {
+                    g_min[1] = 0;
+                    raise_win(1);
+                }
+                used = 1;
+            }
+            if (!used) {
+                for (int k = 0; k < ICON_N; k++) {
+                    int ix = ICON_X, iy = ICON_Y0 + k * ICON_DY;
+                    if (cx >= ix && cx < ix + ICON_S && cy >= iy && cy < iy + ICON_S) {
+                        if (g_icon_sel == k) {
+                            icon_open(k);
+                            g_icon_sel = -1;
+                        } else {
+                            g_icon_sel = k;
+                        }
+                        used = 1;
+                        break;
+                    }
+                }
+            }
+            if (!used) {
+                int i = order[1];
+                if (!g_min[i] && hit_title(&wins[i], cx, cy)) {
+                    if (cx >= wins[i].x + wins[i].w - 22 && cx < wins[i].x + wins[i].w - 10 &&
+                        cy >= wins[i].y + 9 && cy < wins[i].y + 21) {
+                        g_min[i] = 1;
+                        drag = -1;
+                    } else {
+                        drag = i;
+                        drag_dx = cx - wins[i].x;
+                        drag_dy = cy - wins[i].y;
+                    }
+                } else if (!g_min[i] && hit_body(&wins[i], cx, cy)) {
+                    raise_win(i);
+                } else {
+                    int j = order[0];
+                    if (!g_min[j] && hit_title(&wins[j], cx, cy)) {
+                        if (cx >= wins[j].x + wins[j].w - 22 && cx < wins[j].x + wins[j].w - 10 &&
+                            cy >= wins[j].y + 9 && cy < wins[j].y + 21) {
+                            g_min[j] = 1;
+                            drag = -1;
+                        } else {
+                            raise_win(j);
+                            drag = j;
+                            drag_dx = cx - wins[j].x;
+                            drag_dy = cy - wins[j].y;
+                        }
+                    } else if (!g_min[j] && hit_body(&wins[j], cx, cy)) {
+                        if (order[1] != j) {
+                            raise_win(j);
+                        }
+                    }
                 }
             }
         }
@@ -951,17 +1183,24 @@ int main(void) {
             fill(0, y, W, 1, (r << 16) | (g << 8) | b);
         }
 
+        /* 桌面图标（窗口下面） */
+        clip_all();
+        draw_icons();
+
         /* 顶栏 */
         fill(0, 0, W, 28, 0x101A2C);
         fill(0, 28, W, 1, 0x22304A);
         fill(8, 6, 16, 16, 0x4FA8FF);
-        text(30, 8, "QUIDDRE VEK OS 0.2 - WM.QE RING3", 2, 0xDCE8FF);
-        text(W - 300, 9, "INPUT: KEYBOARD + MOUSE", 2, 0x58D68D);
+        text(30, 8, "QUIDDRE VEK OS 0.2 - DESKTOP SHELL", 2, 0xDCE8FF);
+        text(W - 260, 9, "RING3 UI", 2, 0x58D68D);
 
         /* 两个窗口 */
         for (int k = 0; k < 2; k++) {
             int i = order[k];
             struct win *w = &wins[i];
+            if (g_min[i]) {
+                continue;
+            }
             int focus = (k == 1);
             clip_win(w->x, w->y, w->w, w->h);
             fill(w->x, w->y, w->w, w->h, 0x0E1526);
@@ -972,8 +1211,8 @@ int main(void) {
             fill(w->x + 1, w->y + 27, w->w - 2, 1, 0x22304A);
         }
 
-        /* 终端内容 */
-        {
+        /* 终端内容（最小化时不画） */
+        if (!g_min[0]) {
             struct win *w = &wins[0];
             clip_win(w->x + 1, w->y + 28, w->w - 2, w->h - 29);
             for (int i = 0; i < out_n; i++) {
@@ -987,8 +1226,8 @@ int main(void) {
             }
         }
 
-        /* 输入窗口内容 */
-        {
+        /* 输入窗口内容（最小化时不画） */
+        if (!g_min[1]) {
             struct win *w = &wins[1];
             clip_win(w->x + 1, w->y + 28, w->w - 2, w->h - 29);
             char b[32];
@@ -1024,20 +1263,19 @@ int main(void) {
             text(w->x + 16, w->y + 200, "KERNEL UI: NONE", 2, 0x58D68D);
         }
 
-        /* 底栏 */
-        fill(0, H - 30, W, 30, 0x101A2C);
-        fill(0, H - 31, W, 1, 0x22304A);
-        fill(8, H - 26, 26, 22, 0x4FA8FF);
-        text(14, H - 22, "QK", 2, 0x08101C);
-        fill(44, H - 24, 60, 18, 0x24395C);
-        text(52, H - 20, "WM", 2, 0xDCE8FF);
-        fill(110, H - 24, 60, 18, 0x18243C);
-        text(118, H - 20, "SH", 2, 0x8FB4E8);
-        text(180, H - 22, "TYPE QUIT + ENTER TO GIVE THE SCREEN BACK", 2, 0x8FB4E8);
+        /* 任务栏与开始菜单 */
+        clip_all();
+        draw_taskbar();
+        if (g_menu) {
+            draw_menu();
+        }
 
         clip_all();
         draw_cursor();
 
+        if ((t % 25) == 0) {
+            clock_update();
+        }
         t++;
         sys_sleep(40);
     }

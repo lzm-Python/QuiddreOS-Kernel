@@ -562,11 +562,15 @@ void sched_exit_code_set(int code) {
 
 void sched_exit(void) {
     if (g_current < 0) {
-        return;
+        for (;;) {           /* 没有当前任务就没有可退的东西，停在这儿 */
+            cpu_halt();
+        }
     }
     int me = g_current;
     int parent = g_tasks[me].parent;
-    if (g_tasks[me].cr3) {
+    /* b20：线程共享父进程的 cr3，它退出时只退自己这张任务表，
+     * 地址空间归创建它的进程所有，由进程退出那一次统一销毁。 */
+    if (g_tasks[me].cr3 && !g_tasks[me].shared_space) {
         vmm_destroy_space(g_tasks[me].cr3);
         g_tasks[me].cr3 = 0;
     }
@@ -580,6 +584,7 @@ void sched_exit(void) {
         sched_yield();
         cpu_halt();
     }
+    __builtin_unreachable();
 }
 
 /* 开机时调用：把 kmain 这条执行流登记成 0 号任务。
