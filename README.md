@@ -185,6 +185,13 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - `wm.qe`：ring3 窗口管理器，自带 5×7 字库，画顶栏 / 窗口 / 帧计数器 / 进度条 / 任务栏。截图 `build/s5-30-wm.png`。
 - 坑：`fb_phys_range()` 给的是 HHDM 虚拟地址，填页表前必须减去 `hhdm_offset()`，否则是 `err=0xf` 保留位缺页。
 
+## 第十三批：输入也交给 ring3
+
+- `kernel/event.c`：16 字节记录 `{type,a,b,c}` 的事件管道；`type 1` 键盘 ASCII，`type 2` 鼠标绝对坐标 + 按键位。
+- 键盘 IRQ、鼠标解包路径各推一份事件；`wm` 命令把读端下发到 fd 5（`event_arm`）。
+- `wm.qe` 重写：非阻塞读事件、画自己箭头光标、标题栏拖拽、点击置顶、命令行 help/ver/clear/quit。
+- 截图：`build/s5-31b-drag.png`（拖拽 + 焦点）、`build/s5-31-wm.png`（help 回显）。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

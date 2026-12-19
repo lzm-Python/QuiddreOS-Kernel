@@ -174,6 +174,13 @@ extern void proc_leave(void);
 /* ata.c - primary master, LBA28, read only */
 #define SCHED_TASKS 12
 
+/* event.c：输入事件流 */
+struct pipe *event_pipe(void);
+void event_arm(int on);
+int event_armed(void);
+void event_key(int ch);
+void event_mouse(int x, int y, int btn);
+
 /* screen.c：整块屏幕交给 ring3 */
 long screen_map(int tid, uint64_t info_uva);
 int screen_owner(void);

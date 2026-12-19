@@ -89,6 +89,8 @@ static void mouse_irq(struct regs *r) {
     uint64_t w = gfx_width(), h = gfx_height();
     if (w && g_x > (int)w - 2) { g_x = (int)w - 2; }
     if (h && g_y > (int)h - 2) { g_y = (int)h - 2; }
+
+    event_mouse(g_x, g_y, g_btn); /* 给 ring3 窗口管理器一份绝对坐标 */
 }
 
 void mouse_init(void) {
@@ -156,6 +158,8 @@ void mouse_apply(int dx, int dy, int btn) {
     uint64_t w = gfx_width(), h = gfx_height();
     if (w && g_x > (int)w - 2) { g_x = (int)w - 2; }
     if (h && g_y > (int)h - 2) { g_y = (int)h - 2; }
+
+    event_mouse(g_x, g_y, g_btn);
 }
 
 int mouse_x(void) { return g_x; }

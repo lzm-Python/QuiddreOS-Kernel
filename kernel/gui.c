@@ -709,6 +709,13 @@ static void console_exec(void) {
                 gui_suspend(0);
                 gui_log("wm: failed, kernel keeps the screen");
             } else {
+                int fd = kfile_give_pipe_at(event_pipe(), 0, t, 5);
+                event_arm(1);
+                char eb[48];
+                int en = append(eb, 0, "wm: input events on fd ");
+                en = append_num(eb, en, (uint64_t)fd);
+                eb[en] = 0;
+                gui_log(eb);
                 char b[64];
                 int n = append(b, 0, "wm: kernel painting suspended, task ");
                 n = append_num(b, n, (uint64_t)t);
@@ -883,9 +890,14 @@ void gui_task(void) {
             int st = sched_state(o);
             if (o < 0 || st == 0 || st == 4) {
                 screen_release(o);
+                event_arm(0);
                 gui_suspend(0);
                 gui_log("wm: ring3 window manager gone, kernel painting back");
             } else {
+                int kc;
+                while (keyboard_owner() == 0 && (kc = keyboard_getchar()) >= 0) {
+                    /* 键盘归 wm.qe，内核这条字符队列只负责倒掉，别留给 shell */
+                }
                 sched_sleep(10);
                 continue;
             }

@@ -153,11 +153,26 @@ def main():
             shot("s5-25-svc-q.ppm")
 
         if steps in ("wm", "all"):
-            cmd("wm", 3.0)
+            cmd("wm", 3.5)
             shot("s5-30-wm.ppm")
-            time.sleep(2.0)
+            mon("mouse_move 120 -60", 0.2)
+            mon("mouse_move 120 -60", 0.2)
+            mon("mouse_move 191 -142", 0.4)
+            mon("mouse_move 0 -43", 1.0)
+            mon("mouse_button 1", 0.9)
+            for i in range(6):
+                mon("mouse_move -22 18", 0.10)
+            shot("s5-31b-drag.ppm")
+            mon("mouse_button 0", 0.3)
+            for ch in "help":
+                key(ch)
+            key("ret")
+            time.sleep(1.0)
             shot("s5-31-wm.ppm")
-            time.sleep(18.0)
+            for ch in "quit":
+                key(ch)
+            key("ret")
+            time.sleep(3.0)
             shot("s5-32-wm-back.ppm")
 
         if steps in ("paint", "all"):

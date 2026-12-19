@@ -38,6 +38,7 @@ static void keyboard_irq(struct regs *r) {
     if (!c) {
         return;
     }
+    event_key((int)(unsigned char)c);
     int next = (g_head + 1) % KB_BUF;
     if (next != g_tail) {
         g_buf[g_head] = c;
