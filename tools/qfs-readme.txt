@@ -1,14 +1,20 @@
-Quiddre Kernel 0.2 (Basis) - qfs root
-=====================================
+QK 0.2 (BASIS) - QUIDDRE VEK OS, KERNEL LINE
 
-This file lives on a QFS1 volume. QK reads it through ata pio when the
-image is attached as a disk, or through a limine module when the machine
-boots the iso alone.
+THIS FILE LIVES ON A QFS1 VOLUME. THE KERNEL ITSELF HAS NO
+FILE SYSTEM ANY MORE: FSD.QE OWNS THE DISK AND SERVES IT OVER
+TWO PIPES (FS.REQ / FS.REP).
 
-Files here:
-  hello.qe   ELF64, prints four lines through int 0x80, then exit(0)
-  spin.qe    ELF64, busy loop in ring3, never yields, proves preemption
-  readme.txt this file
+WHAT RUNS WHERE:
 
-4 KiB is enough for text; qfs has no write path yet, so nothing here can
-be edited from inside the kernel. Write support is the next batch.
+  RING 0 (QK)        PAGING, INTERRUPTS, TIMER, SCHEDULER,
+                     IPC (PIPE + SHM), ELF LOADER, RING3 SERVICES
+                     REGISTRY, SCREEN HAND OUT. NO UI, NO SHELL,
+                     NO KEYCODE TABLES, NO FILE SYSTEM.
+  INIT               KERNEL TASK. STARTS FSD, KBDSVC, MOUSED, WM
+                     AND RESTARTS THEM IF THEY DIE.
+  FSD.QE             DISK SERVER (LIST / READ / WRITE / DEL / MKFS)
+  KBDSVC.QE          SCANCODE -> CHARACTER
+  MOUSED.QE          PS/2 PACKETS -> PIXELS
+  WM.QE              TERMINAL + INPUT WINDOW, OWNS "CONSOLE"
+
+WRITE NEEDS A TOKEN (0x5A17) AND STILL ONLY RUNS INSIDE QEMU.

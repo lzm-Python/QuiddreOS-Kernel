@@ -13,7 +13,8 @@ CFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector \
 LDFLAGS := -T linker.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64
 
 SRCS_C := $(wildcard kernel/*.c)
-OBJS   := $(SRCS_C:.c=.o) kernel/isr.o build/fsd_blob.o
+BLOBS  := build/fsd_blob.o build/kbd_blob.o build/msd_blob.o build/wm_blob.o
+OBJS   := $(SRCS_C:.c=.o) kernel/isr.o $(BLOBS)
 
 # 第四批：用户态程序与 qfs 盘镜像
 USRDIR    := build/usr
@@ -28,7 +29,7 @@ UCFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector -f
            -Wall -Wextra -O2 -nostdlib -Iboot/usr/c
 UCDIR    := build/uc
 UC_OBJS  := $(UCDIR)/crt0.o $(UCDIR)/libc.o
-UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli fsd paint wm
+UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli fsd paint hi wm
 UC_QES   := $(patsubst %,$(UCDIR)/%.qe,$(UC_PROGS))
 
 $(UCDIR)/crt0.o: boot/usr/c/crt0.S
@@ -71,6 +72,18 @@ kernel/%.o: kernel/%.asm
 build/fsd_blob.o: $(UCDIR)/fsd.qe
 	@mkdir -p build
 	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/fsd.qe fsd_blob.o
+
+build/kbd_blob.o: $(UCDIR)/kbdsvc.qe
+	@mkdir -p build
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/kbdsvc.qe kbd_blob.o
+
+build/msd_blob.o: $(UCDIR)/moused.qe
+	@mkdir -p build
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/moused.qe msd_blob.o
+
+build/wm_blob.o: $(UCDIR)/wm.qe
+	@mkdir -p build
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/wm.qe wm_blob.o
 
 $(KERNEL): $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)

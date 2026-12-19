@@ -1,8 +1,8 @@
-/* QK 0.2 第八批：用户态键盘驱动
+/* QK 0.2 第十六批：常驻的 ring3 键盘驱动
  *
- * 内核只把原始扫描码从 fd 3 丢过来，翻译、Shift、重复全在这里做——这是第一个
- * 从 ring0 搬出来的设备驱动。翻出来的字符注册成名为 "kbd" 的服务，
- * 谁 connect("kbd") 谁就能读到字符流。
+ * 内核只把原始扫描码从 fd 3 丢过来，翻译、Shift 全在这里做。
+ * 翻出来的字符注册成 "kbd" 服务，wm.qe 连着它读。驱动没有退出路径：
+ * 它退出就等于键盘没了，所以内核会把它重新拉起来。
  */
 #include "libc.h"
 
@@ -14,41 +14,27 @@ static const char map[128] = {
     '*', 0,   ' ',
 };
 
-#define SHM_KEY 0x4B44
-
 int main(void) {
-    puts("[drv] kbdsvc: I own the keyboard now, kernel only forwards scancodes");
-    printf("[drv] scancode pipe = fd 3, translating in ring3\n");
+    puts("[drv] kbdsvc: scancodes in, characters out, no kernel decoder");
 
     int p[2];
     if (sys_pipe(p) != 0) {
         puts("[drv] pipe failed");
         return 1;
     }
-    long rc = sys_register("kbd", p[0]);
-    printf("[drv] registered service \"kbd\" -> %d (read end kept by the registry)\n", rc);
+    printf("[drv] register kbd -> %d\n", (int)sys_register("kbd", p[0]));
 
-    int *shm = (int *)sys_shm(SHM_KEY, 1);
-    if (!shm) {
-        puts("[drv] shm failed");
-        return 1;
-    }
-    shm[0] = 0;
-
-    long t = sys_spawn("kbcli.qe", -1);
-    printf("[drv] spawned a client that will connect by name: task %d\n", t);
-
-    sys_set_nonblock(3, 1); /* 轮询，才能随时收工把键盘还回去 */
+    sys_set_nonblock(3, 1);
     int shift = 0;
     for (;;) {
-        if (shm[0]) {
-            puts("[drv] client is done, giving the keyboard back to the kernel");
-            return 0;
-        }
         unsigned char sc = 0;
         long n = sys_read(3, &sc, 1);
         if (n == 0) {
-            sys_sleep(5);
+            sys_sleep(4);
+            continue;
+        }
+        if (n < 0) {
+            sys_sleep(2);
             continue;
         }
         if (sc == 0x2A || sc == 0x36) {
@@ -60,7 +46,7 @@ int main(void) {
             continue;
         }
         if (sc & 0x80) {
-            continue; /* 其它键的松开事件 */
+            continue;
         }
         char c = map[sc];
         if (!c) {
@@ -69,6 +55,7 @@ int main(void) {
         if (shift && c >= 'a' && c <= 'z') {
             c = (char)(c - 'a' + 'A');
         }
-        sys_write(p[1], &c, 1);
+        long w = sys_write(p[1], &c, 1);
+        if (w != 1) printf("[drv] write %c -> %d\n", c, (int)w);
     }
 }

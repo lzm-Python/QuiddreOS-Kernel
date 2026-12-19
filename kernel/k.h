@@ -15,62 +15,17 @@ void serial_write(const char *s);
 
 struct regs;
 
-/* fb.c */
+/* fb.c：只报尺寸和物理范围，一个像素都不画 */
 void fb_init(void);
-void fb_putc(char c);
-void fb_write(const char *s);
 void fb_clear(void);
 int fb_ready(void);
 int fb_phys_range(uint64_t *start, uint64_t *len);
-void fb_text_on(int on);
-int fb_text_enabled(void);
 void fb_get_screen(uint32_t **px, uint64_t *w, uint64_t *h, uint64_t *pitch_px);
-uint32_t fb_color(uint8_t r, uint8_t g, uint8_t b);
 
-/* gfx.c */
-int gfx_ready(void);
-void gfx_init(void);
-void gfx_clip_set(int x, int y, int w, int h);
-void gfx_clip_reset(void);
-uint64_t gfx_width(void);
-uint64_t gfx_height(void);
-void gfx_pixel(int x, int y, uint32_t c);
-void gfx_rect(int x, int y, int w, int h, uint32_t c);
-void gfx_frame(int x, int y, int w, int h, uint32_t c);
-void gfx_hline(int x, int y, int w, uint32_t c);
-void gfx_vline(int x, int y, int h, uint32_t c);
-void gfx_char(int x, int y, char ch, uint32_t c);
-void gfx_text(int x, int y, const char *s, uint32_t c);
-void gfx_text_n(int x, int y, const char *s, int n, uint32_t c);
-void gfx_text_scale(int x, int y, const char *s, uint32_t c, int sc);
-int gfx_text_width(const char *s);
-void gfx_vgradient(int x, int y, int w, int h, uint32_t top, uint32_t bottom);
-void gfx_cursor(int x, int y);
-
-/* mouse.c */
+/* mouse.c：AUX 原始字节 -> ring3 驱动 */
 void mouse_init(void);
-struct pipe *mouse_to_pipe(void);
-int mouse_driver_mode(void);
-struct pipe *mouse_sink_pipe(void);
-void mouse_apply(int dx, int dy, int btn);
-int mouse_x(void);
-int mouse_y(void);
-int mouse_buttons(void);
-int mouse_packets(void);
-int mouse_bad(void);
-void mouse_last(uint8_t out[3]);
-void mouse_set(int x, int y);
-
-/* gui.c */
-void gui_init(void);
-void gui_task(void);
-int gui_suspended(void);
-int wm_start(void);
-void gui_suspend(int on);
-void gui_spin_entry(void);
-void gui_capture(char c);
-void gui_log(const char *s);
-void gui_stream(char c);
+struct pipe *mouse_pipe(void);
+int mouse_raw_bytes(void);
 
 /* sched.c */
 int sched_on(void);
@@ -177,13 +132,6 @@ extern void proc_leave(void);
 
 #define FS_MAX_FILES 128
 
-/* event.c：输入事件流 */
-struct pipe *event_pipe(void);
-void event_arm(int on);
-int event_armed(void);
-void event_key(int ch);
-void event_mouse(int x, int y, int btn);
-
 /* screen.c：整块屏幕交给 ring3 */
 long screen_map(int tid, uint64_t info_uva);
 int screen_owner(void);
@@ -199,6 +147,11 @@ int surface_size(int tid, int *w, int *h);
 int surface_first(void);
 void surface_drop(int tid);
 uint64_t surface_va(void);
+
+/* init.c：内核只当 init/监管者 */
+void init_task(void);
+extern const void *g_ramdisk;
+extern uint64_t g_ramdisk_len;
 
 /* fsrpc.c：文件服务（ATA + QFS 现在住在 ring3 的 fsd.qe 里） */
 int fs_service_start(const void *ramdisk, uint64_t ramdisk_len);
@@ -288,13 +241,9 @@ uint64_t hhdm_offset(void);
 void timer_init(void);
 uint64_t timer_ticks(void);
 
-/* keyboard.c */
+/* keyboard.c：扫描码 -> ring3 驱动 */
 void keyboard_init(void);
-int keyboard_getchar(void);
-void keyboard_set_owner(int tid);
-int keyboard_owner(void);
-struct pipe *keyboard_to_pipe(void);
-int keyboard_driver_mode(void);
+struct pipe *keyboard_pipe(void);
 
 /* panic.c */
 void panic(const char *fmt, ...) __attribute__((noreturn));

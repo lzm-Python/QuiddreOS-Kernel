@@ -1,8 +1,7 @@
 #include "k.h"
 
 void kputc(char c) {
-    serial_putc(c);
-    fb_putc(c);
+    serial_putc(c); /* 内核唯一的输出口：串口。屏幕归 ring3 */
 }
 
 void kputs(const char *s) {

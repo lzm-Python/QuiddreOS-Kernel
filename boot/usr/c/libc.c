@@ -1,5 +1,7 @@
 #include "libc.h"
 
+static void console_write(const char *b, size_t n);
+
 static inline long sc6(long n, long a, long b, long c) {
     long r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "memory");
@@ -23,6 +25,8 @@ void sys_sleep(int ms) { sc6(14, ms, 0, 0); }
 long sys_surface(int w, int h) { return sc6(15, w, h, 0); }
 long sys_screen_map(void *info) { return sc6(16, (long)info, 0, 0); }
 long sys_screen_release(void) { return sc6(17, 0, 0, 0); }
+long sys_display(void *info) { return sc6(21, (long)info, 0, 0); }
+long sys_tasks(char *buf, int max) { return sc6(22, (long)buf, max, 0); }
 
 size_t strlen(const char *s) {
     size_t n = 0;
@@ -83,13 +87,13 @@ static char g_out[128];
 
 int putchar(int c) {
     char ch = (char)c;
-    sys_write(1, &ch, 1);
+    console_write((char *)&ch, 1);
     return c;
 }
 
 int puts(const char *s) {
-    sys_write(1, s, strlen(s));
-    sys_write(1, "\n", 1);
+    console_write(s, strlen(s));
+    console_write("\n", 1);
     return 0;
 }
 
@@ -111,6 +115,23 @@ static void fmt_uint(char **p, unsigned long v, int base, int pad) {
     while (n) {
         *(*p)++ = tmp[--n];
     }
+}
+
+/* 控制台是 ring3 的 console 服务（由 wm 注册）。连上了写进去，连不上退回串口。
+ * 这样被 wm 拉起来的程序，输出能出现在它的终端窗口里。 */
+static int g_con = -2;
+
+void sys_console_off(void) { g_con = -1; }
+
+static void console_write(const char *b, size_t n) {
+    if (g_con == -2) {
+        int fd = (int)sys_connect("console");
+        g_con = fd >= 0 ? fd : -1;
+    }
+    if (g_con >= 0 && sys_write(g_con, b, n) == (long)n) {
+        return;
+    }
+    sys_write(1, b, n);
 }
 
 int printf(const char *fmt, ...) {
@@ -173,6 +194,6 @@ int printf(const char *fmt, ...) {
     }
     __builtin_va_end(ap);
     long n = (long)(p - g_out);
-    sys_write(1, g_out, (size_t)n);
+    console_write(g_out, (size_t)n);
     return (int)n;
 }

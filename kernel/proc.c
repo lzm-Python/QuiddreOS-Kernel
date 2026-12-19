@@ -127,9 +127,6 @@ void proc_run_user(int probe_priv) {
 void proc_kill(const char *why) {
     kprintf("\n[user] killed: %s\n", why);
     kfile_close_all(sched_current());
-    if (keyboard_owner() != 0) {
-        keyboard_set_owner(0); /* 死掉的任务不能把键盘带走 */
-    }
     if (sched_on()) {
         sched_exit();
     }
@@ -140,9 +137,6 @@ void proc_kill(const char *why) {
 void proc_exit(int code) {
     kprintf("\n[user] exit(%d) accepted, ring3 is gone\n", code);
     kfile_close_all(sched_current()); /* 句柄、管道引用、写缓冲都在这里还掉 */
-    if (keyboard_owner() != 0) {
-        keyboard_set_owner(0);
-    }
     if (sched_on()) {
         sched_exit();
     }
@@ -247,20 +241,8 @@ void syscall_dispatch(struct regs *r) {
             return;
         }
         if (fd == 0) {
-            /* 谁读键盘，键盘就归谁：GUI 控制台在这一回合不碰输入 */
-            keyboard_set_owner(sched_current() + 1);
-            int c = keyboard_getchar();
-            if (c < 0) {
-                block_retry(r, KBD_CHAN);
-                return;
-            }
-            keyboard_set_owner(0);
-            unsigned char ch = (unsigned char)c;
-            if (user_mem_out(r->rsi, &ch, 1) != 0) {
-                r->rax = (uint64_t)-1;
-                return;
-            }
-            r->rax = 1;
+            /* 键盘是 ring3 的 kbdsvc.qe 管的，内核不给任何任务开 fd 0 */
+            r->rax = (uint64_t)-38;
             return;
         }
         if (fd < 3) {
@@ -409,6 +391,65 @@ void syscall_dispatch(struct regs *r) {
     case 15: /* surface(w, h)：把一块像素内存映射到 0x7000000 */
         r->rax = (uint64_t)(int64_t)surface_create((int)sched_current(), (int)r->rdi, (int)r->rsi);
         return;
+    case 21: { /* display(&{w,h})：给用户态驱动一个屏幕尺寸，它自己夹边界 */
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        uint32_t *px = 0;
+        uint64_t w = 0, h = 0, pitch = 0;
+        fb_get_screen(&px, &w, &h, &pitch);
+        int wh[2];
+        wh[0] = (int)w;
+        wh[1] = (int)h;
+        if (!pml4 || vmm_copy_to_user(pml4, r->rdi, wh, (uint32_t)sizeof(wh)) < 0) {
+            r->rax = (uint64_t)(int64_t)-1;
+            return;
+        }
+        r->rax = 0;
+        return;
+    }
+    case 22: { /* tasks(buf, max)：一行一个任务，给界面画任务表 */
+        int max = (int)r->rsi;
+        if (max <= 0 || max > 2048) {
+            r->rax = (uint64_t)(int64_t)-9;
+            return;
+        }
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        if (!pml4) {
+            r->rax = (uint64_t)(int64_t)-1;
+            return;
+        }
+        char tmp[2048];
+        int n = 0;
+        for (int i = 0; i < SCHED_TASKS; i++) {
+            int st = sched_state(i);
+            if (st == 0) {
+                continue;
+            }
+            const char *nm = sched_name(i);
+            const char *sn = sched_state_name(st);
+            if (n > 1900) {
+                break;
+            }
+            tmp[n++] = (char)('0' + i % 10);
+            tmp[n++] = ' ';
+            for (int k = 0; nm[k] && k < 16 && n < 2000; k++) {
+                tmp[n++] = nm[k];
+            }
+            tmp[n++] = ' ';
+            for (int k = 0; sn[k] && n < 2020; k++) {
+                tmp[n++] = sn[k];
+            }
+            tmp[n++] = '\n';
+        }
+        if (n > max) {
+            n = max;
+        }
+        if (vmm_copy_to_user(pml4, r->rdi, tmp, (uint32_t)n) < 0) {
+            r->rax = (uint64_t)(int64_t)-12;
+            return;
+        }
+        r->rax = (uint64_t)n;
+        return;
+    }
     case 18: /* 旧的文件系统调用已废除：文件由 ring3 的 fsd.qe 通过 fs.req/fs.rep 服务提供 */
     case 19:
     case 20:

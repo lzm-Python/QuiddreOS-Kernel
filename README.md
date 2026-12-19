@@ -209,6 +209,16 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - `wm.qe` 的 `ls` 超出补 `... MORE`，`cat` 按偏移分块读（≤32 KiB），50 列折行。
 - 截图：`build/s5-33-ls.png`、`build/s5-34-cat.png`、`build/s7-3-autowm-ls.png`。
 
+## 第十六批：内核里一个界面都不留
+
+- `gui.c` / `gfx.c` / `event.c` 移出编译，`fb.c` 只报显存信息，`keyboard.c` / `mouse.c` 只往管道塞原始字节：ring 0 没有界面、没有 shell、没有键位表。
+- `main.c` 只 `sched_spawn("init")` 后空转；新增 `kernel/init.c` 负责按序拉起 `fsd.qe` → `kbdsvc.qe` → `moused.qe` → `wm.qe`，并在它们死掉时重启。
+- 驱动变成两个 ring3 服务：`kbd`（扫描码→字符）、`mouse`（PS/2 包→像素），`wm.qe` 用 `sys_connect` 连。
+- 新增系统调用 21 `sys_display`、22 `sys_tasks`。
+- 新增 `console` 服务：libc 的 `printf` 写进 wm 的终端窗口，`run hi.qe` 的输出现场可见。
+- `fsd` 的 WRITE / DEL / MKFS 要口令 `0x5A17`；wm 终端有 `write` / `rm` / `mkfs` / `disk` / `tasks`。
+- 修：`pipe_init` 顺序导致键盘管道被 fsd 抢读（wm 收不到键）；`clear` 残留旧字；长行不折行；`disk` 读错字段。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

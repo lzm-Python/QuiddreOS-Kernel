@@ -1,0 +1,108 @@
+#include "k.h"
+
+/*
+ * QK 0.2 第十六批：内核只当 init / 监管者
+ *
+ * 内核里已经没有桌面、没有 shell、没有字符终端。它在开机时按顺序拉起四个 ring3 程序：
+ *   fsd.qe     文件服务（ATA + QFS）
+ *   kbdsvc.qe  键盘驱动（扫描码 -> "kbd" 字符流）
+ *   moused.qe  鼠标驱动（AUX 字节 -> "mouse" 绝对坐标事件）
+ *   wm.qe      界面（占屏、画窗口、跑终端）
+ * 之后它只做四件事：分页、调度、系统调用、中断。界面挂了它负责再拉起来。
+ */
+
+extern const uint8_t _binary_uc_kbdsvc_qe_start[];
+extern const uint8_t _binary_uc_kbdsvc_qe_end[];
+extern const uint8_t _binary_uc_moused_qe_start[];
+extern const uint8_t _binary_uc_moused_qe_end[];
+extern const uint8_t _binary_uc_wm_qe_start[];
+extern const uint8_t _binary_uc_wm_qe_end[];
+
+static int g_kbd_tid = -1;
+static int g_msd_tid = -1;
+static int g_wm_tid = -1;
+static int g_wm_runs;
+
+static int blob_task(const char *name, const uint8_t *start, const uint8_t *end,
+                     struct pipe *feed, int feed_fd) {
+    uint64_t pml4 = 0;
+    int t = elf_load_blob(name, start, (uint64_t)(end - start), &pml4);
+    if (t < 0) {
+        return -1;
+    }
+    if (feed) {
+        int fd = kfile_give_pipe_at(feed, 0, t, feed_fd);
+        if (fd < 0) {
+            kprintf("[init] %s: cannot hand over the pipe (%d)\n", name, fd);
+        }
+    }
+    return t;
+}
+
+static int dead(int tid) {
+    if (tid < 0) {
+        return 1;
+    }
+    int st = sched_state(tid);
+    return st == 0 || st == 4;
+}
+
+static int start_wm(void) {
+    if (screen_owner() >= 0) {
+        screen_release(screen_owner());
+    }
+    int t = blob_task("wm.qe", _binary_uc_wm_qe_start, _binary_uc_wm_qe_end, 0, -1);
+    if (t < 0) {
+        kprintf("[init] wm.qe did not load\n");
+        return -1;
+    }
+    g_wm_tid = t;
+    g_wm_runs++;
+    kprintf("[init] wm.qe -> task %d (run %d), screen is his\n", t, g_wm_runs);
+    return 0;
+}
+
+void init_task(void) {
+    kprintf("[init] ramdisk %lu KiB -> fsd.qe\n", (unsigned long)(g_ramdisk_len / 1024));
+    if (fs_service_start(g_ramdisk, g_ramdisk_len) == 0) {
+        for (int i = 0; i < 400 && !fs_ready(); i++) {
+            sched_sleep(10);
+        }
+        kprintf("[init] file service %s\n", fs_ready() ? "ready" : "NOT ready");
+    } else {
+        kprintf("[init] file service failed to start\n");
+    }
+
+    g_kbd_tid = blob_task("kbdsvc.qe", _binary_uc_kbdsvc_qe_start,
+                          _binary_uc_kbdsvc_qe_end, keyboard_pipe(), 3);
+    kprintf("[init] kbdsvc.qe -> task %d\n", g_kbd_tid);
+    g_msd_tid = blob_task("moused.qe", _binary_uc_moused_qe_start,
+                          _binary_uc_moused_qe_end, mouse_pipe(), 3);
+    kprintf("[init] moused.qe -> task %d\n", g_msd_tid);
+
+    if (start_wm() != 0) {
+        /* 界面拉不起来也不能崩，内核自己活着等下一次 */
+        kprintf("[init] no interface, kernel keeps running headless\n");
+    }
+
+    for (;;) {
+        if (dead(g_wm_tid)) {
+            if (g_wm_runs) {
+                kprintf("[init] wm.qe is gone, bringing the interface back\n");
+                sched_sleep(200);
+            }
+            start_wm();
+        }
+        if (dead(g_kbd_tid)) {
+            g_kbd_tid = blob_task("kbdsvc.qe", _binary_uc_kbdsvc_qe_start,
+                                  _binary_uc_kbdsvc_qe_end, keyboard_pipe(), 3);
+            kprintf("[init] kbdsvc.qe restarted -> task %d\n", g_kbd_tid);
+        }
+        if (dead(g_msd_tid)) {
+            g_msd_tid = blob_task("moused.qe", _binary_uc_moused_qe_start,
+                                  _binary_uc_moused_qe_end, mouse_pipe(), 3);
+            kprintf("[init] moused.qe restarted -> task %d\n", g_msd_tid);
+        }
+        sched_sleep(100);
+    }
+}

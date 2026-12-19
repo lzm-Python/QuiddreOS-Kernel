@@ -23,10 +23,13 @@ void sys_sleep(int ms);
 long sys_surface(int w, int h);
 long sys_screen_map(void *info);
 long sys_screen_release(void);
+long sys_display(void *info);
+long sys_tasks(char *buf, int max);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);
 int putchar(int c);
+void sys_console_off(void);   /* 窗口管理器自己用：日志只走串口，别往自己的控制台里塞 */
 
 void *malloc(size_t n);
 void free(void *p);

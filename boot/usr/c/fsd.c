@@ -57,6 +57,9 @@ struct qfs_super {
 
 enum { FS_OP_INFO = 1, FS_OP_LIST, FS_OP_READ, FS_OP_WRITE, FS_OP_DEL, FS_OP_MKFS };
 
+/* 写权限占位符：等能力位做完之前，只有带这个口令的请求能动盘 */
+#define FS_ADMIN_TOKEN 0x5A17u
+
 static inline unsigned char inb(unsigned short port) {
     unsigned char r;
     __asm__ volatile("inb %1, %0" : "=a"(r) : "Nd"(port));
@@ -543,6 +546,21 @@ static void reply(struct fsrep *r) {
 /* ---------- 对 ring3 客户端的服务端 ---------- */
 
 static int g_urep = -1; /* fsd 自己留着的写端，客户端连 "fs.rep" 拿到读端 */
+static int g_req = -1;  /* 客户端请求管道读端，写操作要从这里把正文收下来 */
+
+static int read_exact(int fd, unsigned char *dst, unsigned int len) {
+    unsigned int got = 0;
+    for (int t = 0; t < 2000 && got < len; t++) {
+        long n = sys_read(fd, dst + got, len - got);
+        if (n > 0) {
+            got += (unsigned int)n;
+            t = 0;
+        } else {
+            sys_sleep(1);
+        }
+    }
+    return got == len ? (int)got : -1;
+}
 
 static void u_send(struct fsrep *r, const unsigned char *payload, unsigned int len) {
     if (g_urep < 0) {
@@ -646,8 +664,44 @@ static void serve_user(struct fsreq *q) {
         r.status = got < 0 ? got : 0;
         r.len = got < 0 ? 0 : (unsigned int)got;
         u_send(&r, (const unsigned char *)WIN_VA, got < 0 ? 0 : (unsigned int)got);
+    } else if (q->op == FS_OP_WRITE) {
+        if ((q->flags & 0xFFFF) != FS_ADMIN_TOKEN) {
+            r.status = -13; /* EACCES */
+            u_send(&r, 0, 0);
+            return;
+        }
+        unsigned int len = q->len;
+        if (len > 60000) {
+            len = 60000;
+        }
+        int got = read_exact(g_req, (unsigned char *)WIN_VA, len);
+        if (got < 0) {
+            r.status = -12;
+            u_send(&r, 0, 0);
+            return;
+        }
+        int w = qfs_write_file(q->name, (const unsigned char *)WIN_VA, len);
+        r.status = w;
+        r.len = w == 0 ? len : 0;
+        u_send(&r, 0, 0);
+    } else if (q->op == FS_OP_DEL) {
+        if ((q->flags & 0xFFFF) != FS_ADMIN_TOKEN) {
+            r.status = -13;
+            u_send(&r, 0, 0);
+            return;
+        }
+        r.status = qfs_delete(q->name);
+        u_send(&r, 0, 0);
+    } else if (q->op == FS_OP_MKFS) {
+        if ((q->flags & 0xFFFF) != FS_ADMIN_TOKEN) {
+            r.status = -13;
+            u_send(&r, 0, 0);
+            return;
+        }
+        r.status = qfs_mkfs();
+        u_send(&r, 0, 0);
     } else {
-        r.status = -5; /* 用户端只读，写/删/格式化留在内核那条私有通道上 */
+        r.status = -5; /* 未知操作 */
         u_send(&r, 0, 0);
     }
 }
@@ -728,6 +782,7 @@ int main(void) {
         long a = sys_register("fs.req", rq[1]); /* 客户端连这个写请求 */
         long b = sys_register("fs.rep", rp[0]); /* 客户端连这个读答复 */
         g_urep = rp[1];
+        g_req = rq[0];
         printf("[fsd] ring3 fs service: fs.req=%d fs.rep=%d self=%d\n", (int)a, (int)b, rp[1]);
     } else {
         puts("[fsd] cannot create service pipes, staying kernel-only");
