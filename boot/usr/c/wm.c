@@ -262,7 +262,8 @@ struct fsrep {
     unsigned char pad[3];
 };
 enum { FS_OP_INFO = 1, FS_OP_LIST = 2, FS_OP_READ = 3, FS_OP_WRITE = 4, FS_OP_DEL = 5, FS_OP_MKFS = 6 };
-#define FS_ADMIN_TOKEN 0x5A17u
+/* 第十七批：写盘授权字开机向内核领，源码里不留常数 */
+static unsigned int g_admin;
 
 static int g_frq = -1;
 static int g_frp = -1;
@@ -385,7 +386,8 @@ static void run_line(void) {
 
     if (same(line, "help")) {
         push_out("LS CAT F WRITE F TXT RM F RUN F");
-        push_out("TASKS DISK MKFS VER CLEAR QUIT");
+        push_out("TASKS DISK TIME PCI MKFS VER");
+        push_out("POWER OFF | POWER REBOOT | CLEAR | QUIT");
         push_out("DRAG A TITLE BAR TO MOVE");
     } else if (same(line, "ver")) {
         push_out("QUIDDRE VEK OS 0.2 VERTEX");
@@ -489,7 +491,7 @@ static void run_line(void) {
             push_out("USAGE: WRITE FILE TEXT");
         } else {
             unsigned int len = (unsigned int)strlen(txt);
-            int rc = fs_call2(FS_OP_WRITE, nm, 0, len, FS_ADMIN_TOKEN, txt, 0, 0);
+            int rc = fs_call2(FS_OP_WRITE, nm, 0, len, g_admin, txt, 0, 0);
             if (rc == 0) {
                 char b[64];
                 int j = 0;
@@ -510,7 +512,7 @@ static void run_line(void) {
             }
         }
     } else if (line[0] == 'r' && line[1] == 'm' && line[2] == ' ') {
-        int rc = fs_call2(FS_OP_DEL, line + 3, 0, 0, FS_ADMIN_TOKEN, 0, 0, 0);
+        int rc = fs_call2(FS_OP_DEL, line + 3, 0, 0, g_admin, 0, 0, 0);
         push_out(rc == 0 ? "REMOVED" : (rc == -13 ? "RM: NOT ALLOWED" : "RM: FAILED"));
     } else if (line[0] == 'r' && line[1] == 'u' && line[2] == 'n' && line[3] == ' ') {
         long t = sys_spawn(line + 4, -1);
@@ -579,8 +581,73 @@ static void run_line(void) {
             t[k] = 0;
             push_out(t);
         }
+    } else if (same(line, "time")) {
+        int v[7];
+        if (sys_time(v) < 0) {
+            push_out("TIME: RTC NOT READABLE");
+        } else {
+            char t[64];
+            int k = 0;
+            const char *h = "RTC ";
+            while (*h) { t[k++] = *h++; }
+            k += utoa((unsigned)v[0], t + k);
+            t[k++] = '-';
+            if (v[1] < 10) { t[k++] = '0'; }
+            k += utoa((unsigned)v[1], t + k);
+            t[k++] = '-';
+            if (v[2] < 10) { t[k++] = '0'; }
+            k += utoa((unsigned)v[2], t + k);
+            t[k++] = ' ';
+            if (v[3] < 10) { t[k++] = '0'; }
+            k += utoa((unsigned)v[3], t + k);
+            t[k++] = ':';
+            if (v[4] < 10) { t[k++] = '0'; }
+            k += utoa((unsigned)v[4], t + k);
+            t[k++] = ':';
+            if (v[5] < 10) { t[k++] = '0'; }
+            k += utoa((unsigned)v[5], t + k);
+            t[k] = 0;
+            push_out(t);
+        }
+    } else if (same(line, "pci")) {
+        clear_out();
+        static char pb[1200];
+        long n = sys_pci(pb, (int)sizeof(pb));
+        if (n <= 0) {
+            push_out("PCI: NO BUS FOUND");
+        } else {
+            int i = 0, lines = 0;
+            while (i < n && lines < OUT_LINES - 2) {
+                char one[64];
+                int j = 0;
+                while (i < n && pb[i] != '\n' && j < 52) {
+                    one[j++] = pb[i++];
+                }
+                int more = (i < n && pb[i] == '\n');
+                while (i < n && pb[i] != '\n') { i++; }
+                if (more) { i++; }
+                one[j] = 0;
+                push_out(one);
+                lines++;
+            }
+            if (i < n) {
+                push_out("... MORE");
+            }
+        }
+    } else if (line[0] == 'p' && line[1] == 'o' && line[2] == 'w' && line[3] == 'e' && line[4] == 'r') {
+        const char *w = line + 5;
+        while (*w == ' ') { w++; }
+        if (w[0] == 'o' && w[1] == 'f') {
+            push_out("ACPI POWER OFF");
+            sys_power(0);
+        } else if (w[0] == 'r') {
+            push_out("ACPI REBOOT");
+            sys_power(1);
+        } else {
+            push_out("POWER OFF | POWER REBOOT");
+        }
     } else if (same(line, "mkfs")) {
-        int rc = fs_call2(FS_OP_MKFS, 0, 0, 0, FS_ADMIN_TOKEN, 0, 0, 0);
+        int rc = fs_call2(FS_OP_MKFS, 0, 0, 0, g_admin, 0, 0, 0);
         push_out(rc == 0 ? "QFS FORMATTED" : (rc == -13 ? "MKFS: NOT ALLOWED" : "MKFS: FAILED"));
     } else if (same(line, "clear")) {
         clear_out();
@@ -619,6 +686,8 @@ static void draw_cursor(void) {
 }
 
 int main(void) {
+    long k = sys_fs_key();
+    g_admin = k > 0 ? (unsigned int)k : 0;
     struct screen_info si;
     long rc = sys_screen_map(&si);
     if (rc < 0) {

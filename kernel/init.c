@@ -11,22 +11,20 @@
  * 之后它只做四件事：分页、调度、系统调用、中断。界面挂了它负责再拉起来。
  */
 
-extern const uint8_t _binary_uc_kbdsvc_qe_start[];
-extern const uint8_t _binary_uc_kbdsvc_qe_end[];
-extern const uint8_t _binary_uc_moused_qe_start[];
-extern const uint8_t _binary_uc_moused_qe_end[];
-extern const uint8_t _binary_uc_wm_qe_start[];
-extern const uint8_t _binary_uc_wm_qe_end[];
-
 static int g_kbd_tid = -1;
 static int g_msd_tid = -1;
 static int g_wm_tid = -1;
 static int g_wm_runs;
 
-static int blob_task(const char *name, const uint8_t *start, const uint8_t *end,
-                     struct pipe *feed, int feed_fd) {
+static int blob_task(const char *name, struct pipe *feed, int feed_fd) {
+    uint64_t len = 0;
+    const struct kblob *b = kblob_find(name, &len);
+    if (!b) {
+        kprintf("[init] no built-in image for %s\n", name);
+        return -1;
+    }
     uint64_t pml4 = 0;
-    int t = elf_load_blob(name, start, (uint64_t)(end - start), &pml4);
+    int t = elf_load_blob(name, b->start, len, &pml4);
     if (t < 0) {
         return -1;
     }
@@ -51,7 +49,7 @@ static int start_wm(void) {
     if (screen_owner() >= 0) {
         screen_release(screen_owner());
     }
-    int t = blob_task("wm.qe", _binary_uc_wm_qe_start, _binary_uc_wm_qe_end, 0, -1);
+    int t = blob_task("wm.qe", 0, -1);
     if (t < 0) {
         kprintf("[init] wm.qe did not load\n");
         return -1;
@@ -73,11 +71,9 @@ void init_task(void) {
         kprintf("[init] file service failed to start\n");
     }
 
-    g_kbd_tid = blob_task("kbdsvc.qe", _binary_uc_kbdsvc_qe_start,
-                          _binary_uc_kbdsvc_qe_end, keyboard_pipe(), 3);
+    g_kbd_tid = blob_task("kbdsvc.qe", keyboard_pipe(), 3);
     kprintf("[init] kbdsvc.qe -> task %d\n", g_kbd_tid);
-    g_msd_tid = blob_task("moused.qe", _binary_uc_moused_qe_start,
-                          _binary_uc_moused_qe_end, mouse_pipe(), 3);
+    g_msd_tid = blob_task("moused.qe", mouse_pipe(), 3);
     kprintf("[init] moused.qe -> task %d\n", g_msd_tid);
 
     if (start_wm() != 0) {
@@ -94,13 +90,11 @@ void init_task(void) {
             start_wm();
         }
         if (dead(g_kbd_tid)) {
-            g_kbd_tid = blob_task("kbdsvc.qe", _binary_uc_kbdsvc_qe_start,
-                                  _binary_uc_kbdsvc_qe_end, keyboard_pipe(), 3);
+            g_kbd_tid = blob_task("kbdsvc.qe", keyboard_pipe(), 3);
             kprintf("[init] kbdsvc.qe restarted -> task %d\n", g_kbd_tid);
         }
         if (dead(g_msd_tid)) {
-            g_msd_tid = blob_task("moused.qe", _binary_uc_moused_qe_start,
-                                  _binary_uc_moused_qe_end, mouse_pipe(), 3);
+            g_msd_tid = blob_task("moused.qe", mouse_pipe(), 3);
             kprintf("[init] moused.qe restarted -> task %d\n", g_msd_tid);
         }
         sched_sleep(100);

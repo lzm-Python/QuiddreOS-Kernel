@@ -21,6 +21,7 @@ extern char __kernel_end[];
 #define PTE_U     (1ull << 2)
 #define PTE_PS    (1ull << 7)
 #define PTE_OWN   (1ull << 9)   /* 软件位：这一页是内核替用户分配的，退出时要还 */
+#define PTE_NX    (1ull << 63)  /* 第十七批：W^X，开了 EFER.NXE 之后才有效 */
 #define PTE_ADDR  0x000ffffffffff000ull
 
 static uint64_t g_hhdm;
@@ -72,8 +73,34 @@ static uint64_t next_level_user(uint64_t *entry) {
     return *entry & PTE_ADDR;
 }
 
+static void enable_nx(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000080));
+    if ((lo & (1u << 11)) == 0) {
+        lo |= (1u << 11); /* EFER.NXE */
+        __asm__ volatile("wrmsr" : : "a"(lo), "d"(hi), "c"(0xC0000080));
+    }
+}
+
+/* 第十七批安全层：SMEP —— 内核态禁止执行用户页里的东西，ROP 上去就 #PF */
+static void enable_smep(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(c & (1u << 7))) { /* CPUID.1:ECX[7] = SMEP 支持（TCG 老版本不暴露这一位） */
+        kprintf("[vmm] smep: cpu does not expose it, skipped\n");
+        return;
+    }
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ull << 20);
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4));
+    kprintf("[vmm] smep on\n");
+}
+
 void vmm_init(void) {
     g_hhdm = hhdm_offset();
+    enable_nx();
+    enable_smep();
 
     /* everything RAM, plus the framebuffer which lives up in MMIO space */
     uint64_t top = pmm_highest_usable();
@@ -232,11 +259,23 @@ uint64_t vmm_new_space(void) {
 }
 
 void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys) {
+    vmm_map_user_flags(pml4_phys, virt, phys, VMM_UP_RW | VMM_UP_NX);
+}
+
+/* flags: 见 k.h 的 VMM_UP_*；不给 X 就是 NX，不给 W 就是只读 */
+void vmm_map_user_flags(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags) {
     uint64_t *pml4 = at(pml4_phys);
     uint64_t *pdpt = at(next_level_user(&pml4[(virt >> 39) & 511]));
     uint64_t *pd = at(next_level_user(&pdpt[(virt >> 30) & 511]));
     uint64_t *pt = at(next_level_user(&pd[(virt >> 21) & 511]));
-    pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U | PTE_OWN;
+    uint64_t pte = (phys & PTE_ADDR) | PTE_P | PTE_U | PTE_OWN;
+    if (flags & VMM_UP_RW) {
+        pte |= PTE_W;
+    }
+    if (!(flags & VMM_UP_X)) {
+        pte |= PTE_NX;
+    }
+    pt[(virt >> 12) & 511] = pte;
 }
 
 /* 共享内存那种"别人的页"，映射时不能打 OWN，否则退出时把别人的页还给分配器 */

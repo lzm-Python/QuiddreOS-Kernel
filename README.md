@@ -219,6 +219,15 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - `fsd` 的 WRITE / DEL / MKFS 要口令 `0x5A17`；wm 终端有 `write` / `rm` / `mkfs` / `disk` / `tasks`。
 - 修：`pipe_init` 顺序导致键盘管道被 fsd 抢读（wm 收不到键）；`clear` 残留旧字；长行不折行；`disk` 读错字段。
 
+## 第十七批：三层缺口一次补齐，微内核收口
+
+- **机制层**：内核不再有文件客户端（所有 `.qe` 内嵌成 blob，`sys_spawn` 查内存表；`fsrpc.c` 的 `qfs_*` 薄壳全删）；进程有父任务、退出码、`wait` 收尸；抢占按 `prio` 0..3 选最高；`futex` 睡/叫；`spawn_image` 带参数；`brk`；栈基址 `rdtsc` 随机。
+- **硬件层**：新增 `rtc.c`（CMOS 真实时间）、`acpi.c`（FADT → SLP_TYPa，关机/重启）、`pci.c`（0xCF8/0xCFC 扫总线）。
+- **安全层**：`EFER.NXE` + `PTE_NX`，ELF 按 `PF_W`/`PF_X` 分权（W^X）；`CR4[20]` SMEP（CPU 不支持就跳过）；内核与用户程序都开 `-fstack-protector-strong`，自带 `__stack_chk_guard` / `__stack_chk_fail`；`0x5A17` 硬编码口令下线，改成开机向内核领 `sys_fs_key()`。
+- 新系统调用 23..34：`spawn_image` / `wait` / `setprio` / `futex` / `args` / `time` / `power` / `pci` / `cap_admin` / `cap_check` / `brk` / `fs_key`。
+- wm 终端新增 `time` / `pci` / `power off` / `power reboot`。
+- 修：W^X 把 `.data` 锁成只读导致 wm 启动即 `#PF`（重切用户链接脚本成两个 PT_LOAD）；授权字 32 位对 16 位比较永远不等；`pci.c` 的 `"\n"` 字面量；清壳时误删 `fs_call`。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

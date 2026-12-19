@@ -1,0 +1,110 @@
+#include "k.h"
+#include "io.h"
+
+/*
+ * 第十七批：ACPI 电源管理
+ *
+ * 只做两件事：找到 FADT 里的 PM1a 控制寄存器，写 SLP_TYPa 关机；重启走键盘
+ * 控制器的 0xFE（老办法，QEMU/真机都认）。
+ */
+
+static uint64_t g_pm1a_cnt;
+static uint8_t g_slp_typa;
+
+static int sig_eq(const char *a, const char *sig, int n) {
+    for (int i = 0; i < n; i++) {
+        if (a[i] != sig[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* RSDP：先在 EBDA 里找，再扫 0xE0000-0xFFFFF */
+static uint64_t find_rsdp(void) {
+    uint8_t *hhdm = (uint8_t *)hhdm_offset();
+    uint32_t ebda = (uint32_t)(*(volatile uint16_t *)(hhdm + 0x40E) << 4);
+    uint64_t candidates[2] = { ebda, 0xE0000ull };
+    uint64_t lens[2] = { 1024, 0x20000 };
+    for (int c = 0; c < 2; c++) {
+        if (c == 0 && ebda == 0) {
+            continue;
+        }
+        for (uint64_t off = 0; off + 8 < lens[c]; off += 16) {
+            char *p = (char *)(hhdm + candidates[c] + off);
+            if (sig_eq(p, "RSD PTR ", 8)) {
+                return (uint64_t)(uintptr_t)(hhdm + candidates[c] + off);
+            }
+        }
+    }
+    return 0;
+}
+
+int acpi_init(void) {
+    uint64_t rsdp = find_rsdp();
+    if (!rsdp) {
+        kprintf("[acpi] no RSDP\n");
+        return -1;
+    }
+    uint8_t *r = (uint8_t *)(uintptr_t)rsdp;
+    int rev = r[15];
+    uint64_t rsdt = 0;
+    if (rev >= 2) {
+        rsdt = *(uint64_t *)(r + 24);
+    } else {
+        rsdt = (uint64_t)(*(uint32_t *)(r + 16));
+    }
+    if (!rsdt) {
+        kprintf("[acpi] no RSDT/XSDT\n");
+        return -1;
+    }
+    uint8_t *t = (uint8_t *)(rsdt + hhdm_offset());
+    uint32_t len = *(uint32_t *)(t + 4);
+    if (len < 36 || len > 0x10000) {
+        return -1;
+    }
+    uint64_t fadt = 0;
+    for (uint32_t off = 36; off + 4 <= len; off += 4) {
+        uint64_t ent = (rev >= 2) ? *(uint64_t *)(t + off) : (uint64_t)(*(uint32_t *)(t + off));
+        if (!ent) {
+            continue;
+        }
+        uint8_t *d = (uint8_t *)(ent + hhdm_offset());
+        if (sig_eq((char *)d, "FACP", 4)) {
+            fadt = ent;
+            break;
+        }
+    }
+    if (!fadt) {
+        kprintf("[acpi] no FADT\n");
+        return -1;
+    }
+    uint8_t *f = (uint8_t *)(fadt + hhdm_offset());
+    g_pm1a_cnt = (uint64_t)(*(uint32_t *)(f + 64)); /* PM1a_CNT_BLK */
+    g_slp_typa = *(uint8_t *)(f + 88);              /* SLP_TYPa */
+    kprintf("[acpi] revision %d, PM1a_CNT %p, SLP_TYPa %d\n", rev,
+            (void *)g_pm1a_cnt, (int)g_slp_typa);
+    return 0;
+}
+
+int acpi_power(int poweroff) {
+    if (poweroff && g_pm1a_cnt) {
+        outw((uint16_t)g_pm1a_cnt, (uint16_t)((g_slp_typa << 10) | (1u << 13)));
+        for (int i = 0; i < 100000; i++) {
+            __asm__ volatile("pause");
+        }
+    }
+    /* 重启：8042 的脉冲复位 */
+    for (int i = 0; i < 100; i++) {
+        if ((inb(0x64) & 0x02) == 0) {
+            break;
+        }
+    }
+    outb(0x64, 0xFE);
+    for (int i = 0; i < 200000; i++) {
+        __asm__ volatile("pause");
+    }
+    /* 还不行就三连击（QEMU 的 ACPI 复位端口） */
+    outb(0xCF9, 0x06);
+    return -1;
+}

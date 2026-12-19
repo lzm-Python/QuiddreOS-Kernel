@@ -135,8 +135,9 @@ void proc_kill(const char *why) {
 }
 
 void proc_exit(int code) {
-    kprintf("\n[user] exit(%d) accepted, ring3 is gone\n", code);
-    kfile_close_all(sched_current()); /* 句柄、管道引用、写缓冲都在这里还掉 */
+    kprintf("[user] %s exit(%d)\n", sched_name(sched_current()), code);
+    kfile_close_all(sched_current()); /* 句柄、管道引用都在这里还掉 */
+    sched_exit_code_set(code);
     if (sched_on()) {
         sched_exit();
     }
@@ -503,6 +504,210 @@ void syscall_dispatch(struct regs *r) {
     case 2: /* exit(code) */
         proc_exit((int)r->rdi);
         return;
+
+    case 23: { /* spawn_image(img, len, args)：从一块用户缓冲区装程序（wm 从 fsd 读到镜像后用它） */
+        uint64_t src = r->rdi;
+        uint64_t len = r->rsi;
+        if (len == 0 || len > 4ull * 1024 * 1024) {
+            r->rax = (uint64_t)(int64_t)-22; /* EINVAL */
+            return;
+        }
+        char args[64];
+        args[0] = 0;
+        if (r->rdx) {
+            user_str(r->rdx, args, sizeof(args));
+        }
+        uint8_t *img = (uint8_t *)kmalloc((size_t)len);
+        if (!img) {
+            r->rax = (uint64_t)(int64_t)-12;
+            return;
+        }
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        if (!pml4 || vmm_copy_from_user(pml4, img, src, (uint32_t)len) < 0) {
+            kfree(img);
+            r->rax = (uint64_t)(int64_t)-14;
+            return;
+        }
+        int t = elf_run_image("image", img, len);
+        kfree(img);
+        if (t >= 0) {
+            sched_set_args(t, args);
+        }
+        kprintf("[ipc] spawn_image %lu bytes -> task %d\n", (unsigned long)len, t);
+        r->rax = (uint64_t)(int64_t)t;
+        return;
+    }
+    case 24: { /* wait(tid, &code)：等子进程死透，收尸并拿退出码；tid<0 等任意一个 */
+        int want = (int)r->rdi;
+        int me = (int)sched_current();
+        for (int i = 0; i < SCHED_TASKS; i++) {
+            if (i == me || sched_state(i) != 4) {
+                continue; /* 4 = T_DEAD */
+            }
+            if (sched_parent(i) != me) {
+                continue;
+            }
+            if (want >= 0 && want != i) {
+                continue;
+            }
+            int code = sched_exit_code(i);
+            if (r->rsi) {
+                int tmp = code;
+                uint64_t pml4 = sched_cr3(me);
+                vmm_copy_to_user(pml4, r->rsi, &tmp, (uint32_t)sizeof(tmp));
+            }
+            sched_reap(i);
+            r->rax = (uint64_t)(((uint64_t)i << 8) | (uint64_t)(code & 0xFF));
+            return;
+        }
+        /* 没死透就睡在这个通道上，由 sched_exit 叫醒 */
+        sched_block_from(r, sched_wait_chan());
+        r->rax = (uint64_t)(int64_t)-11; /* EAGAIN：醒来重试 */
+        return;
+    }
+    case 25: { /* setprio(p)：0..3，越大越优先 */
+        r->rax = (uint64_t)(int64_t)sched_set_prio((int)sched_current(), (int)r->rdi);
+        return;
+    }
+    case 26: { /* futex(addr, op, val, ms)：op 0 睡，op 1 叫 */
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        if (!pml4) {
+            r->rax = (uint64_t)(int64_t)-1;
+            return;
+        }
+        uint64_t chan = 0xF0000000ull ^ ((r->rdi & 0xFFFFFFull) >> 2) ^ ((pml4 & 0xFFFFF) << 12);
+        int op = (int)r->rsi;
+        if (op == 0) {
+            int cur = 0;
+            if (vmm_copy_from_user(pml4, &cur, r->rdi, 4) < 0) {
+                r->rax = (uint64_t)(int64_t)-14;
+                return;
+            }
+            if (cur != (int)r->rdx) {
+                r->rax = 0; /* 值变了，说明别人已经处理过 */
+                return;
+            }
+            sched_block_from(r, chan);
+            r->rax = 0;
+            return;
+        }
+        r->rax = (uint64_t)sched_wake(chan);
+        return;
+    }
+    case 27: { /* args(buf, max)：spawn_image 带进来的一行参数 */
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        const char *a = sched_args((int)sched_current());
+        int n = 0;
+        while (a[n]) {
+            n++;
+        }
+        int max = (int)r->rsi;
+        if (max > 0 && n >= max) {
+            n = max - 1;
+        }
+        if (n > 0 && pml4) {
+            vmm_copy_to_user(pml4, r->rdi, a, (uint32_t)n);
+        }
+        if (pml4) {
+            char z = 0;
+            vmm_copy_to_user(pml4, r->rdi + (uint64_t)n, &z, 1);
+        }
+        r->rax = (uint64_t)n;
+        return;
+    }
+    case 28: { /* time(&rtc)：从 CMOS 拿真实时间 */
+        struct rtc_time t;
+        if (!rtc_read(&t)) {
+            r->rax = (uint64_t)(int64_t)-1;
+            return;
+        }
+        int v[7];
+        v[0] = t.year; v[1] = t.mon; v[2] = t.day;
+        v[3] = t.hour; v[4] = t.min; v[5] = t.sec; v[6] = t.wday;
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        if (!pml4 || vmm_copy_to_user(pml4, r->rdi, v, (uint32_t)sizeof(v)) < 0) {
+            r->rax = (uint64_t)(int64_t)-14;
+            return;
+        }
+        r->rax = 0;
+        return;
+    }
+    case 29: { /* power(0=关机, 1=重启)：只让界面/监管进程动 */
+        int me = (int)sched_current();
+        const char *nm = sched_name(me);
+        int ok = 0;
+        if (nm[0] == 'w' && nm[1] == 'm') { ok = 1; }
+        if (nm[0] == 'i' && nm[1] == 'n') { ok = 1; }
+        if (!ok) {
+            r->rax = (uint64_t)(int64_t)-13;
+            return;
+        }
+        kprintf("[acpi] power request %d from task %d\n", (int)r->rdi, me);
+        acpi_power((int)r->rdi);
+        r->rax = (uint64_t)(int64_t)-1; /* 真关机的话不会回到这儿 */
+        return;
+    }
+    case 30: { /* pci(buf, max)：列 PCI 设备，一行一个 */
+        int max = (int)r->rsi;
+        if (max <= 0 || max > 4096) {
+            r->rax = (uint64_t)(int64_t)-9;
+            return;
+        }
+        char *tmp = (char *)kmalloc((size_t)max);
+        if (!tmp) {
+            r->rax = (uint64_t)(int64_t)-12;
+            return;
+        }
+        int n = pci_scan(tmp, max);
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        if (n > 0 && pml4) {
+            vmm_copy_to_user(pml4, r->rdi, tmp, (uint32_t)n);
+        }
+        kfree(tmp);
+        r->rax = (uint64_t)n;
+        return;
+    }
+    case 31: { /* cap_admin(&v)：把管理能力交给界面（值不打印、不可伪造） */
+        uint64_t pml4 = sched_cr3((int)sched_current());
+        uint64_t v = cap_admin_value();
+        if (!cap_admin_allowed((int)sched_current())) {
+            r->rax = (uint64_t)(int64_t)-13;
+            return;
+        }
+        if (!pml4 || vmm_copy_to_user(pml4, r->rdi, &v, 8) < 0) {
+            r->rax = (uint64_t)(int64_t)-14;
+            return;
+        }
+        r->rax = 0;
+        return;
+    }
+    case 32: { /* cap_check(v)：给 fsd 这类服务核验能力用 */
+        r->rax = (uint64_t)cap_check(r->rdi);
+        return;
+    }
+    case 34: { /* fs_key(&v)：取写盘授权字，只有 fsd/wm/init 能领 */
+        int me = sched_current();
+        if (!cap_fs_allowed(me)) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        uint32_t v = cap_fs_key();
+        uint64_t pml4 = sched_cr3(me);
+        if (!pml4 || vmm_copy_to_user(pml4, r->rdi, &v, (uint32_t)sizeof(v)) < 0) {
+            r->rax = (uint64_t)-14;
+            return;
+        }
+        r->rax = 0;
+        return;
+    }
+    case 33: { /* brk(addr)：堆顶，按需分页，返回可用上限 */
+        uint64_t want = r->rdi;
+        if (want == 0 || want > USER_HEAP_END) {
+            want = USER_HEAP_END;
+        }
+        r->rax = want;
+        return;
+    }
     default:
         kprintf("[syscall] unknown nr %lu from cs=%p rip=%p\n",
                 r->rax, (void *)r->cs, (void *)r->rip);

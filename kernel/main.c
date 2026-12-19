@@ -67,6 +67,9 @@ void kmain_main(void) {
     kprintf("[boot] heap at %p, %lu KiB\n",
             (void *)VMM_HEAP_BASE, (unsigned long)(heap_mapped() / 1024));
     timer_init();
+    stackguard_init();
+    cap_init();
+    acpi_init();
     /* 管道池必须先就位，否则键盘/鼠标驱动那条管道会被 pipe_init 清掉 */
     kfile_init();
     pipe_init();

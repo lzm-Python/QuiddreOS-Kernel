@@ -145,7 +145,7 @@ void isr_dispatch(struct regs *r) {
                     for (int i = 0; i < 4096; i++) {
                         z[i] = 0;
                     }
-                    vmm_map_user_at(pml4, page, phys);
+                    vmm_map_user_flags(pml4, page, phys, VMM_UP_RW | VMM_UP_NX);
                 }
             }
             if (vmm_user_phys_at(pml4, page) != 0) {

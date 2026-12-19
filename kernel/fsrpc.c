@@ -50,8 +50,8 @@ enum {
     FS_OP_MKFS = 6,
 };
 
-extern char _binary_uc_fsd_qe_start[];
-extern char _binary_uc_fsd_qe_end[];
+extern char _binary_fsd_qe_start[];
+extern char _binary_fsd_qe_end[];
 
 static uint64_t g_win[FS_WIN_PGS];
 static struct pipe *g_req;
@@ -179,9 +179,11 @@ static int fs_call2(uint32_t op, const char *name, uint32_t off, uint32_t len,
     return (int)rep.len;
 }
 
+/* 只有 fs_list 用得到它，别处一律走 fs_call2 */
 static int fs_call(uint32_t op, const char *name, uint32_t off, uint32_t len,
                    const void *in, void *out) {
-    return fs_call2(op, name, off, len, in, out, 0);
+    struct fsrep rep;
+    return fs_call2(op, name, off, len, in, out, &rep);
 }
 
 static void fs_refresh_info(struct fsrep *rep) {
@@ -218,7 +220,7 @@ static int fs_map_window(uint64_t pml4, uint64_t va) {
 }
 
 int fs_service_start(const void *ramdisk, uint64_t ramdisk_len) {
-    uint64_t blob_len = (uint64_t)(_binary_uc_fsd_qe_end - _binary_uc_fsd_qe_start);
+    uint64_t blob_len = (uint64_t)(_binary_fsd_qe_end - _binary_fsd_qe_start);
     if (blob_len < 64) {
         kprintf("[fs] no embedded fsd.qe\n");
         return -1;
@@ -231,7 +233,7 @@ int fs_service_start(const void *ramdisk, uint64_t ramdisk_len) {
     pipe_add_reader(g_rep);
 
     uint64_t pml4 = 0;
-    int t = elf_load_blob("fsd", (const uint8_t *)_binary_uc_fsd_qe_start, blob_len, &pml4);
+    int t = elf_load_blob("fsd", (const uint8_t *)_binary_fsd_qe_start, blob_len, &pml4);
     if (t < 0) {
         kprintf("[fs] cannot load fsd.qe\n");
         return -1;
@@ -291,102 +293,5 @@ const char *fs_model(void) { return g_model; }
 uint32_t fs_sectors(void) { return g_total; }
 int fs_ready(void) { return g_ready; }
 
-struct qfs_entry *qfs_at(int i) {
-    if (i < 0 || i >= FS_MAX_FILES || !g_table[i].name[0]) {
-        return 0;
-    }
-    return &g_table[i];
-}
-
-static int name_eq(const char *a, const char *b) {
-    while (*a && *b) {
-        if (*a != *b) {
-            return 0;
-        }
-        a++;
-        b++;
-    }
-    return *a == 0 && *b == 0;
-}
-
-struct qfs_entry *qfs_find(const char *name) {
-    for (int i = 0; i < FS_MAX_FILES; i++) {
-        if (g_table[i].name[0] && name_eq(g_table[i].name, name)) {
-            return &g_table[i];
-        }
-    }
-    return 0;
-}
-
-int qfs_read_range(struct qfs_entry *e, uint32_t off, void *buf, uint32_t len) {
-    if (!e || !g_ready) {
-        return -1;
-    }
-    if (off >= e->size) {
-        return 0;
-    }
-    if (off + len > e->size) {
-        len = e->size - off;
-    }
-    uint32_t done = 0;
-    while (done < len) {
-        uint32_t chunk = len - done;
-        if (chunk > FS_WIN_BYTES) {
-            chunk = FS_WIN_BYTES;
-        }
-        int got = fs_call(FS_OP_READ, e->name, off + done, chunk, 0, buf ? (uint8_t *)buf + done : 0);
-        if (got <= 0) {
-            return done ? (int)done : got;
-        }
-        done += (uint32_t)got;
-        if ((uint32_t)got < chunk) {
-            break;
-        }
-    }
-    return (int)done;
-}
-
-int qfs_write_file(const char *name, const void *data, uint32_t len, uint32_t flags) {
-    if (!g_ready) {
-        return -1;
-    }
-    if (len > FS_WIN_BYTES) {
-        return -2;
-    }
-    int rc = fs_call(FS_OP_WRITE, name, 0, len, data, 0);
-    fs_list();
-    struct fsrep rep;
-    if (fs_call(FS_OP_INFO, 0, 0, 0, 0, 0) >= 0 && rx_take(&rep)) {
-        fs_refresh_info(&rep);
-    }
-    (void)flags;
-    return rc < 0 ? rc : 0;
-}
-
-int qfs_delete(const char *name) {
-    if (!g_ready) {
-        return -1;
-    }
-    int rc = fs_call(FS_OP_DEL, name, 0, 0, 0, 0);
-    fs_list();
-    return rc < 0 ? rc : 0;
-}
-
-int qfs_sync(void) { return g_ready ? 0 : -1; }
-
-int qfs_mkfs(void) {
-    if (!g_ready) {
-        return -1;
-    }
-    int rc = fs_call(FS_OP_MKFS, 0, 0, 0, 0, 0);
-    fs_list();
-    struct fsrep rep;
-    if (fs_call(FS_OP_INFO, 0, 0, 0, 0, 0) >= 0 && rx_take(&rep)) {
-        fs_refresh_info(&rep);
-    }
-    return rc < 0 ? rc : 0;
-}
-
-/* 老名字留成薄壳，免得别处还要改 */
-int qfs_mount_ata(void) { return g_ready ? 0 : -1; }
-int qfs_mount_mem(const void *addr, uint64_t len) { (void)addr; (void)len; return -1; }
+/* 第十八批收尾：qfs_* 薄壳已全部删除，内核里没有任何代码再去翻文件表。
+ * fs 的一切都走 fsd.qe，内核只负责开服务、传窗口、收答复。 */

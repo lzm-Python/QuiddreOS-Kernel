@@ -4,7 +4,8 @@ LD      := ld.lld
 LIMINE  := boot/limine/limine
 XORRISO := xorriso
 
-CFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector \
+CFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding \
+          -fstack-protector-strong -mstack-protector-guard=global \
           -fno-stack-check -fno-ident -fno-asynchronous-unwind-tables -fno-lto -fno-PIC -fno-pie \
           -mno-red-zone -fno-omit-frame-pointer \
           -mcmodel=kernel -mno-sse -mno-sse2 -mno-mmx -mno-80387 -mno-avx \
@@ -13,8 +14,7 @@ CFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector \
 LDFLAGS := -T linker.ld -nostdlib -static -z max-page-size=0x1000 -m elf_x86_64
 
 SRCS_C := $(wildcard kernel/*.c)
-BLOBS  := build/fsd_blob.o build/kbd_blob.o build/msd_blob.o build/wm_blob.o
-OBJS   := $(SRCS_C:.c=.o) kernel/isr.o $(BLOBS)
+OBJS   := $(SRCS_C:.c=.o) kernel/isr.o
 
 # 第四批：用户态程序与 qfs 盘镜像
 USRDIR    := build/usr
@@ -24,13 +24,20 @@ USER_QES  := $(patsubst boot/usr/%.S,$(USRDIR)/%.qe,$(USER_SRCS))
 QFS       := build/qfs.img
 
 # 第五批：用 C 写的用户程序（自带 crt0 + 最小 libc）
-UCFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic \
+UCFLAGS := --target=x86_64-elf -std=gnu11 -ffreestanding \
+           -fstack-protector-strong -mstack-protector-guard=global -fno-pic \
            -fno-pie -mno-red-zone -mcmodel=small -mno-sse -mno-sse2 -mno-mmx -mno-80387 \
            -Wall -Wextra -O2 -nostdlib -Iboot/usr/c
 UCDIR    := build/uc
 UC_OBJS  := $(UCDIR)/crt0.o $(UCDIR)/libc.o
 UC_PROGS := fsw ipc ipc-child kbtest block kbdsvc kbcli moused mousecli fsd paint hi wm
 UC_QES   := $(patsubst %,$(UCDIR)/%.qe,$(UC_PROGS))
+
+# 第十七批：所有程序都内嵌进内核，sys_spawn 只按名字查内存表，不再碰盘
+EMBED_NAMES := $(UC_PROGS) hello spin fault
+EMBED_OBJS  := $(patsubst %,$(UCDIR)/%.blob.o,$(EMBED_NAMES))
+ASM_QES     := hello spin fault
+BLOBTAB     := $(UCDIR)/blobtab.o
 
 $(UCDIR)/crt0.o: boot/usr/c/crt0.S
 	@mkdir -p $(UCDIR)
@@ -68,25 +75,22 @@ kernel/%.o: kernel/%.c
 kernel/%.o: kernel/%.asm
 	$(NASM) -f elf64 $< -o $@
 
-# 第十批：文件服务内嵌进内核镜像，内核才能不靠"读盘"把自己拉起来
-build/fsd_blob.o: $(UCDIR)/fsd.qe
-	@mkdir -p build
-	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/fsd.qe fsd_blob.o
+# 汇编写的测试程序先拷一份到 uc/，这样内嵌符号统一是 _binary_uc_*
+$(patsubst %,$(UCDIR)/%.qe,$(ASM_QES)): $(UCDIR)/%.qe: $(USRDIR)/%.qe
+	cp $< $@
 
-build/kbd_blob.o: $(UCDIR)/kbdsvc.qe
-	@mkdir -p build
-	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/kbdsvc.qe kbd_blob.o
+$(UCDIR)/%.blob.o: $(UCDIR)/%.qe
+	cd $(UCDIR) && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 $*.qe $*.blob.o
 
-build/msd_blob.o: $(UCDIR)/moused.qe
-	@mkdir -p build
-	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/moused.qe msd_blob.o
+$(UCDIR)/blobtab.c: tools/genblobtab.py
+	@mkdir -p $(UCDIR)
+	python3 tools/genblobtab.py $(UC_PROGS) hello spin fault > $@
 
-build/wm_blob.o: $(UCDIR)/wm.qe
-	@mkdir -p build
-	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 uc/wm.qe wm_blob.o
+$(BLOBTAB): $(UCDIR)/blobtab.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(KERNEL): $(OBJS) linker.ld
-	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+$(KERNEL): $(OBJS) $(BLOBTAB) $(EMBED_OBJS) linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(BLOBTAB) $(EMBED_OBJS)
 	@echo "built $@ ($$(stat -c%s $@) bytes)"
 
 $(LIMINE):

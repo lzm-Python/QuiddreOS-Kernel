@@ -58,7 +58,8 @@ struct qfs_super {
 enum { FS_OP_INFO = 1, FS_OP_LIST, FS_OP_READ, FS_OP_WRITE, FS_OP_DEL, FS_OP_MKFS };
 
 /* 写权限占位符：等能力位做完之前，只有带这个口令的请求能动盘 */
-#define FS_ADMIN_TOKEN 0x5A17u
+/* 第十七批：不再写死口令，开机向内核领一个随机授权字，只有 fsd/wm/init 领得到 */
+static unsigned int g_admin;
 
 static inline unsigned char inb(unsigned short port) {
     unsigned char r;
@@ -665,7 +666,7 @@ static void serve_user(struct fsreq *q) {
         r.len = got < 0 ? 0 : (unsigned int)got;
         u_send(&r, (const unsigned char *)WIN_VA, got < 0 ? 0 : (unsigned int)got);
     } else if (q->op == FS_OP_WRITE) {
-        if ((q->flags & 0xFFFF) != FS_ADMIN_TOKEN) {
+        if (g_admin == 0 || (q->flags & 0xFFFF) != (g_admin & 0xFFFFu)) {
             r.status = -13; /* EACCES */
             u_send(&r, 0, 0);
             return;
@@ -685,7 +686,7 @@ static void serve_user(struct fsreq *q) {
         r.len = w == 0 ? len : 0;
         u_send(&r, 0, 0);
     } else if (q->op == FS_OP_DEL) {
-        if ((q->flags & 0xFFFF) != FS_ADMIN_TOKEN) {
+        if (g_admin == 0 || (q->flags & 0xFFFF) != (g_admin & 0xFFFFu)) {
             r.status = -13;
             u_send(&r, 0, 0);
             return;
@@ -693,7 +694,7 @@ static void serve_user(struct fsreq *q) {
         r.status = qfs_delete(q->name);
         u_send(&r, 0, 0);
     } else if (q->op == FS_OP_MKFS) {
-        if ((q->flags & 0xFFFF) != FS_ADMIN_TOKEN) {
+        if (g_admin == 0 || (q->flags & 0xFFFF) != (g_admin & 0xFFFFu)) {
             r.status = -13;
             u_send(&r, 0, 0);
             return;
@@ -765,6 +766,11 @@ static void serve_kernel(struct fsreq *q) {
 
 int main(void) {
     int fd3 = 3;
+    long k = sys_fs_key();
+    g_admin = k > 0 ? (unsigned int)k : 0;
+    if (g_admin == 0) {
+        puts("[fsd] no write key from kernel, disk will stay read-only");
+    }
     puts("[fsd] fsd.qe up: ata ports and qfs layout are mine now");
 
     int have_ata = ata_init();

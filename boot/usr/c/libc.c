@@ -2,10 +2,21 @@
 
 static void console_write(const char *b, size_t n);
 
+
 static inline long sc6(long n, long a, long b, long c) {
     long r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "memory");
     return r;
+}
+
+/* 第十七批：用户态也开栈保护，守卫和失败处理由 libc 提供 */
+unsigned long __stack_chk_guard = 0x00000F1E5A17C0DEull;
+
+void __stack_chk_fail(void) {
+    sys_write(2, "stack smashing detected\n", 24);
+    sc6(2, 127, 0, 0); /* exit(127) */
+    for (;;) {
+    }
 }
 
 long sys_write(int fd, const void *buf, size_t len) { return sc6(1, fd, (long)buf, (long)len); }
@@ -27,6 +38,23 @@ long sys_screen_map(void *info) { return sc6(16, (long)info, 0, 0); }
 long sys_screen_release(void) { return sc6(17, 0, 0, 0); }
 long sys_display(void *info) { return sc6(21, (long)info, 0, 0); }
 long sys_tasks(char *buf, int max) { return sc6(22, (long)buf, max, 0); }
+long sys_spawn_image(const void *img, unsigned len, const char *args) { return sc6(23, (long)img, len, (long)args); }
+long sys_wait(int tid, int *code) { return sc6(24, tid, (long)code, 0); }
+long sys_setprio(int tid, int prio) { return sc6(25, tid, prio, 0); }
+long sys_futex(int *addr, int op, int val, int ms) { return sc6(26, (long)addr, op, ((long)val << 16) | (ms & 0xFFFF)); }
+long sys_args(char *buf, int max) { return sc6(27, (long)buf, max, 0); }
+long sys_time(void *t) { return sc6(28, (long)t, 0, 0); }
+long sys_power(int mode) { return sc6(29, mode, 0, 0); }
+long sys_pci(char *buf, int max) { return sc6(30, (long)buf, max, 0); }
+long sys_cap_admin(void *out) { return sc6(31, (long)out, 0, 0); }
+long sys_cap_check(long v) { return sc6(32, v, 0, 0); }
+long sys_brk(void *addr) { return sc6(33, (long)addr, 0, 0); }
+
+long sys_fs_key(void) {
+    unsigned int v = 0;
+    long r = sc6(34, (long)&v, 0, 0);
+    return r < 0 ? r : (long)v;
+}
 
 size_t strlen(const char *s) {
     size_t n = 0;

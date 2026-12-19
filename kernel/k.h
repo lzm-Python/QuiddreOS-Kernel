@@ -8,6 +8,9 @@
 #define QK_VERSION "0.2"
 #define QK_CODENAME "Basis"
 
+/* 第十七批新增：能力 / 时钟 / 电源 / 总线 */
+void cap_init(void);
+
 /* serial.c */
 void serial_init(void);
 void serial_putc(char c);
@@ -44,6 +47,14 @@ int sched_blocked(int i);
 void sched_yield(void);
 void sched_sleep(uint64_t ms);
 void sched_exit(void) __attribute__((noreturn));
+void sched_exit_code_set(int code);
+int sched_parent(int i);
+int sched_exit_code(int i);
+int sched_reap(int i);
+uint64_t sched_wait_chan(void);
+int sched_set_prio(int i, int p);
+int sched_set_args(int i, const char *a);
+const char *sched_args(int i);
 void sched_idle(void) __attribute__((noreturn));
 uint64_t sched_switches(void);
 uint64_t sched_idle_ticks(void);
@@ -98,6 +109,10 @@ void vmm_init(void);
 void vmm_map_kernel(uint64_t virt, uint64_t phys);
 uint64_t vmm_new_space(void);
 void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
+#define VMM_UP_RW (1ull << 0)
+#define VMM_UP_X  (1ull << 1)
+#define VMM_UP_NX (1ull << 2)
+void vmm_map_user_flags(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
 void vmm_map_user_shared(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
 void vmm_destroy_space(uint64_t pml4_phys);
 uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt);
@@ -128,7 +143,7 @@ extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回�
 extern void proc_leave(void);
 
 /* ata.c - primary master, LBA28, read only */
-#define SCHED_TASKS 12
+#define SCHED_TASKS 20 /* b17：服务 + 程序一起跑，12 个槽位不够用 */
 
 #define FS_MAX_FILES 128
 
@@ -206,20 +221,10 @@ struct qfs_entry { /* 64 B，和 tools/mkfs_qfs.py 逐字节对齐 */
     uint32_t reserved[3];
 };
 enum { QFS_NONE = 0, QFS_ATA = 1, QFS_MEM = 2 };
-int qfs_mount_ata(void);
-int qfs_mount_mem(const void *addr, uint64_t len);
 
-int qfs_mounted(void);
 int qfs_backend(void);
 uint32_t qfs_files(void);
 uint32_t qfs_total_sectors(void);
-struct qfs_entry *qfs_at(int i);
-struct qfs_entry *qfs_find(const char *name);
-int qfs_read_range(struct qfs_entry *e, uint32_t off, void *buf, uint32_t len);
-int qfs_write_file(const char *name, const void *data, uint32_t len, uint32_t flags);
-int qfs_delete(const char *name);
-int qfs_sync(void);
-int qfs_mkfs(void);
 
 /* heap.c */
 void heap_init(void);
@@ -229,9 +234,38 @@ void kfree(void *ptr);
 uint64_t heap_used(void);
 uint64_t heap_mapped(void);
 
+/* capability：一个开机随机生成、不可伪造的管理句柄 */
+uint64_t cap_admin_value(void);
+int cap_admin_allowed(int tid);
+int cap_check(uint64_t v);
+void stackguard_init(void);
+void __stack_chk_fail(void);
+uint32_t cap_fs_key(void);
+int cap_fs_allowed(int tid);
+
+/* rtc.c / acpi.c / pci.c */
+struct rtc_time {
+    int year, mon, day, hour, min, sec, wday;
+};
+int rtc_read(struct rtc_time *t);
+int acpi_init(void);
+int acpi_power(int poweroff);
+int pci_scan(char *buf, int max);
+
 /* elf.c */
 int elf_run(const char *name);
 int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t *pml4_out);
+int elf_run_image(const char *name, const uint8_t *img, uint64_t len);
+
+/* blobtab.c（生成）：内嵌程序的名字表，内核唯一的"程序从哪来" */
+struct kblob {
+    const char *name;
+    const uint8_t *start;
+    const uint8_t *end;
+};
+extern const struct kblob g_kblobs[];
+extern const int g_kblob_count;
+const struct kblob *kblob_find(const char *name, uint64_t *len);
 
 /* main.c */
 void kmain_main(void) __attribute__((noreturn));
@@ -255,6 +289,6 @@ void panic_regs(const char *why, struct regs *r) __attribute__((noreturn));
 #define USER_STACK_BAND     0x10000ull
 #define KBD_CHAN            0x4B4244ull /* "KBD"，键盘等待通道 */
 #define USER_HEAP_BASE      0x3000000ull
-#define USER_HEAP_END       0x3040000ull
+#define USER_HEAP_END       0x3100000ull /* b17：堆放到 1 MiB，缺页按需补 */
 
 #endif

@@ -88,7 +88,14 @@ int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t
                     return -1;
                 }
                 page_zero_phys(phys);
-                vmm_map_user_at(pml4, vpg, phys);
+                uint64_t fl = 0;
+                if (p->flags & 2) { /* PF_W */
+                    fl |= VMM_UP_RW;
+                }
+                if (p->flags & 1) { /* PF_X */
+                    fl |= VMM_UP_X;
+                }
+                vmm_map_user_flags(pml4, vpg, phys, fl);
             }
             uint64_t lo = vpg > p->vaddr ? vpg : p->vaddr;
             uint64_t hi = (vpg + 4096) < (p->vaddr + p->filesz)
@@ -106,20 +113,24 @@ int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t
         segs++;
     }
 
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); /* 栈基址随手抖一下 */
+    uint64_t stack_top = USER_STACK_TOP - (uint64_t)((lo >> 8) & 15) * 4096ull;
+
     for (int i = 0; i < USER_STACK_PGS; i++) {
-        uint64_t v = USER_STACK_TOP - 4096ull * (i + 1);
+        uint64_t v = stack_top - 4096ull * (i + 1);
         uint64_t phys = pmm_alloc_page();
         if (phys == 0) {
             kprintf("[elf] out of memory for stack\n");
             return -1;
         }
         page_zero_phys(phys);
-        vmm_map_user_at(pml4, v, phys);
+        vmm_map_user_flags(pml4, v, phys, VMM_UP_RW | VMM_UP_NX);
         pages++;
     }
     kprintf("[elf] %s: %d segs, %lu pages, stack %p..%p\n",
             name, segs, (unsigned long)pages,
-            (void *)(USER_STACK_TOP - 4096ull * USER_STACK_PGS), (void *)USER_STACK_TOP);
+            (void *)(stack_top - 4096ull * USER_STACK_PGS), (void *)stack_top);
 
     char task[16];
     int k = 0;
@@ -130,7 +141,8 @@ int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t
         task[k - 3] = 0;
     }
 
-    int t = sched_spawn_user(task, h->entry, USER_STACK_TOP);
+    (void)USER_STACK_TOP;
+    int t = sched_spawn_user(task, h->entry, stack_top);
     if (t < 0) {
         kprintf("[elf] no free task slot\n");
         return -1;
@@ -143,29 +155,19 @@ int elf_load_blob(const char *name, const uint8_t *blob, uint64_t size, uint64_t
     return t;
 }
 
-/* 从文件系统里取镜像再装（走文件服务） */
-int elf_load(const char *name, uint64_t *pml4_out) {
-    struct qfs_entry *e = qfs_find(name);
-    if (!e) {
-        kprintf("[elf] no such file: %s\n", name);
+/* 按名字从内嵌表里装：内核不再有文件系统，也没有"按名读盘"这条路 */
+int elf_run(const char *name) {
+    uint64_t len = 0;
+    const struct kblob *b = kblob_find(name, &len);
+    if (!b) {
+        kprintf("[elf] no built-in image named %s\n", name);
         return -1;
     }
-    uint8_t *img = (uint8_t *)kmalloc(e->size);
-    if (!img) {
-        kprintf("[elf] %s: no heap for %lu bytes\n", name, (unsigned long)e->size);
-        return -1;
-    }
-    int got = qfs_read_range(e, 0, img, e->size);
-    if (got != (int)e->size) {
-        kprintf("[elf] %s: short read (%d of %lu)\n", name, got, (unsigned long)e->size);
-        kfree(img);
-        return -1;
-    }
-    int rc = elf_load_blob(name, img, e->size, pml4_out);
-    kfree(img);
-    return rc;
+    return elf_load_blob(b->name, b->start, len, 0);
 }
 
-int elf_run(const char *name) {
-    return elf_load(name, 0);
+/* 从一块调用者给的镜像装（sys_spawn_image 用，镜像是从 fsd 读出来的字节） */
+int elf_run_image(const char *name, const uint8_t *img, uint64_t len) {
+    return elf_load_blob(name, img, len, 0);
 }
+

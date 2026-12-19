@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""QK 冒烟小工具：开 QEMU、按键、截图、串口日志落盘。
+
+用法：qrun.py --keys "l s ret" --shot /tmp/a.png --wait 8 --log /tmp/q.log
+每个 key 之间默认隔 0.12s；"sleep-1.5" 表示停 1.5 秒。
+"""
+import argparse, os, shutil, socket, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MON = "/tmp/qrun.mon"
+DISK = "/tmp/qrun-disk.img"
+
+
+def mon(cmd, wait=0.15):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(5)
+    s.connect(MON)
+    time.sleep(0.08)
+    try:
+        s.recv(65536)
+    except Exception:
+        pass
+    s.sendall((cmd + "\n").encode())
+    time.sleep(wait)
+    try:
+        s.recv(65536)
+    except Exception:
+        pass
+    s.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--keys", default="")
+    ap.add_argument("--shot", default="/tmp/qrun.png")
+    ap.add_argument("--wait", type=float, default=8.0)
+    ap.add_argument("--log", default="/tmp/qrun.log")
+    ap.add_argument("--iso", default=os.path.join(ROOT, "qk.iso"))
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--cpu", default="qemu64")
+    a = ap.parse_args()
+
+    for p in (MON, a.log):
+        if os.path.exists(p):
+            os.unlink(p)
+    shutil.copyfile(os.path.join(ROOT, "build/qfs.img"), DISK)
+
+    env = dict(os.environ)
+    env["QEMU_MODULE_DIR"] = "/home/user/local/root/usr/lib/x86_64-linux-gnu/qemu"
+    env["QEMU_DATADIR"] = "/home/user/local/root/usr/share/qemu"
+
+    p = subprocess.Popen(
+        ["qemu-system-x86_64", "-L", "/home/user/local/root/usr/share/qemu", "-nic", "none", "-M", "pc", "-cpu", a.cpu, "-m", "256M", "-cdrom", a.iso,
+         "-drive", "file=%s,format=raw,if=ide,index=0,file.locking=off" % DISK,
+         "-serial", "file:%s" % a.log, "-display", "none",
+         "-monitor", "unix:%s,server,nowait" % MON, "-no-reboot"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    time.sleep(a.wait)
+
+    for tok in a.keys.split():
+        if tok.startswith("sleep-"):
+            time.sleep(float(tok.split("-", 1)[1]))
+        else:
+            mon("sendkey " + tok, 0.1)
+
+    time.sleep(0.6)
+    mon("screendump /tmp/qrun.ppm", 1.0)
+    p.kill()
+    time.sleep(0.3)
+    subprocess.run(["convert", "/tmp/qrun.ppm", a.shot], check=False)
+    if not a.keep:
+        for f in ("/tmp/qrun.ppm", DISK):
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+    log = open(a.log, "rb").read().decode("utf8", "replace") if os.path.exists(a.log) else ""
+    sys.stdout.write(log[-2500:])
+
+
+main()

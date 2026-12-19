@@ -26,8 +26,12 @@ struct task {
     uint64_t wake;
     void (*entry)(void);
     int user;
-    uint64_t cr3; /* 0 = 内核地址空间 */
+    uint64_t cr3;  /* 0 = 内核地址空间 */
     uint64_t chan; /* 阻塞在哪个通道上，0 = 没在等 */
+    int parent;    /* 谁 spawn 的我，-1 = 内核 */
+    int exit_code; /* 死掉之后留在这儿，等父进程 wait 收走 */
+    int prio;      /* 0 最低，3 最高；同优先级轮转 */
+    char args[64]; /* spawn_image 传进来的一行参数 */
 };
 
 static struct task g_tasks[MAX_TASKS];
@@ -120,6 +124,10 @@ int sched_spawn(const char *name, void (*entry)(void)) {
         t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
         t->wake = 0;
         t->chan = 0;
+        t->parent = (g_current >= 0) ? g_current : -1;
+        t->exit_code = 0;
+        t->prio = g_current >= 0 ? g_tasks[g_current].prio : 1;
+        t->args[0] = 0;
         int k = 0;
         while (name[k] && k < 15) {
             t->name[k] = name[k];
@@ -177,6 +185,10 @@ int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack)
         t->kstack_top = (uint64_t)g_stacks[i] + KSTACK_SIZE;
         t->wake = 0;
         t->chan = 0;
+        t->parent = (g_current >= 0) ? g_current : -1;
+        t->exit_code = 0;
+        t->prio = 1;
+        t->args[0] = 0;
         int k = 0;
         while (name[k] && k < 15) {
             t->name[k] = name[k];
@@ -200,18 +212,16 @@ void sched_switch_from(struct regs *r) {
 
     uint64_t now = timer_ticks();
     int next = -1;
+    int best = -1;
     for (int i = 1; i <= MAX_TASKS; i++) {
         int k = (g_current + i) % MAX_TASKS;
         struct task *t = &g_tasks[k];
         if (t->state == T_SLEEPING && now >= t->wake) {
-            t->state = T_RUNNABLE;
+            t->state = T_RUNNABLE; /* 睡够了自己变回可运行；带通道的等一次唤醒通知 */
         }
-        if (t->state == T_RUNNABLE) {
+        if (t->state == T_RUNNABLE && t->prio > best) {
+            best = t->prio;
             next = k;
-            break;
-        }
-        if (t->state == T_DEAD && k != g_current) {
-            /* 栈不回收：它可能还被自己压着，等真正有进程回收器再说 */
         }
     }
     if (next < 0 || next == g_current) {
@@ -298,7 +308,7 @@ int sched_wake(uint64_t chan) {
     int n = 0;
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *t = &g_tasks[i];
-        if (t->state == T_BLOCKED && t->chan == chan) {
+        if ((t->state == T_BLOCKED || t->state == T_SLEEPING) && t->chan == chan) {
             t->chan = 0;
             t->state = T_RUNNABLE;
             t->slice = SLICE_TICKS;
@@ -329,15 +339,95 @@ int sched_blocked(int i) {
     return g_tasks[i].state == T_BLOCKED;
 }
 
+#define CHAN_CHILD(p) (0x43484C440000ull + (uint64_t)(p)) /* "CHLD"+父任务号 */
+
+int sched_parent(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    return g_tasks[i].parent;
+}
+
+int sched_exit_code(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    return g_tasks[i].exit_code;
+}
+
+/* 死掉的任务占着槽位，等父进程收尸：这样退出码不会丢，槽位也不会被抢 */
+int sched_reap(int i) {
+    if (i < 0 || i >= MAX_TASKS || i == g_current) {
+        return -1;
+    }
+    if (g_tasks[i].state != T_DEAD) {
+        return -1;
+    }
+    g_tasks[i].state = T_FREE;
+    g_tasks[i].parent = -1;
+    g_tasks[i].exit_code = 0;
+    g_tasks[i].prio = 1;
+    return 0;
+}
+
+uint64_t sched_wait_chan(void) {
+    if (g_current < 0) {
+        return 0;
+    }
+    return CHAN_CHILD(g_current);
+}
+
+int sched_set_prio(int i, int p) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    if (p < 0) { p = 0; }
+    if (p > 3) { p = 3; }
+    g_tasks[i].prio = p;
+    return p;
+}
+
+/* 把一行参数塞进任务块，sys_args 再取出去 */
+int sched_set_args(int i, const char *a) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    int k = 0;
+    for (; a && a[k] && k < 63; k++) {
+        g_tasks[i].args[k] = a[k];
+    }
+    g_tasks[i].args[k] = 0;
+    return k;
+}
+
+const char *sched_args(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return "";
+    }
+    return g_tasks[i].args;
+}
+
+void sched_exit_code_set(int code) {
+    if (g_current >= 0) {
+        g_tasks[g_current].exit_code = code;
+    }
+}
+
 void sched_exit(void) {
     if (g_current < 0) {
         return;
     }
-    if (g_tasks[g_current].cr3) {
-        vmm_destroy_space(g_tasks[g_current].cr3);
-        g_tasks[g_current].cr3 = 0;
+    int me = g_current;
+    int parent = g_tasks[me].parent;
+    if (g_tasks[me].cr3) {
+        vmm_destroy_space(g_tasks[me].cr3);
+        g_tasks[me].cr3 = 0;
     }
-    g_tasks[g_current].state = T_DEAD;
+    g_tasks[me].state = T_DEAD;
+    if (parent >= 0) {
+        sched_wake(CHAN_CHILD(parent)); /* 叫醒在 wait 的父进程 */
+    }
+    sched_wake(CHAN_CHILD(me));        /* 万一有人按任务号在等它 */
     for (;;) {
         cpu_sti();   /* 系统调用门是中断门，IF 被清了，这里必须还回去 */
         sched_yield();

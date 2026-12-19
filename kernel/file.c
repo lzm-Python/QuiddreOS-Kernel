@@ -5,7 +5,7 @@
  * QK 0.2 第五批 D：文件描述符层
  *
  * 用户态看到的 open/read/write/close/unlink 都落到这里。读走 qfs 现成的
- * qfs_read_range；写是"攒在堆里、关的时候一次性刷盘"，因为 QFS 的文件是
+ * （已废）以前读走 qfs_read_range；写是"攒在堆里、关的时候一次性刷盘"，因为 QFS 的文件是
  * 一段连续扇区，边写边扩会反复搬家，攒齐再落最简单也最不容易半截文件。
  */
 
@@ -133,35 +133,12 @@ static void name_copy(char *dst, const char *src) {
     dst[i] = 0;
 }
 
+/* 第十七批：内核不再打开文件。文件全在 ring3 的 fsd.qe 手里，
+ * 这里只留"句柄表 + 管道 + 服务名"这三件事。 */
 int kfile_open(const char *name, int writing) {
-    if (!name || !name[0]) {
-        return -1;
-    }
-    struct qfs_entry *e = qfs_find(name);
-    if (!writing && !e) {
-        return -2;
-    }
-    if (writing && qfs_backend() != QFS_ATA) {
-        return -3; /* ISO 内存盘只读 */
-    }
-    int t = cur_tid();
-    int slot = slot_free(t);
-    if (slot < 0) {
-        return -4;
-    }
-    struct kfile *f = &g_fd[t][slot];
-    f->used = 1;
-    f->kind = FK_FILE;
-    f->p = 0;
-    f->writing = writing ? 1 : 0;
-    f->pos = 0;
-    f->len = 0;
-    f->cap = 0;
-    f->buf = 0;
-    f->e = writing ? 0 : e;
-    name_copy(f->name, name);
-    kprintf("[fs] open %s fd=%d %s\n", name, slot + FD_BASE, writing ? "wo" : "ro");
-    return slot + FD_BASE;
+    (void)name;
+    (void)writing;
+    return -38; /* ENOSYS */
 }
 
 /* 把一个管道端点挂成 fd，给 pipe() 系统调用用 */
@@ -197,14 +174,7 @@ int kfile_read(int fd, void *dst, uint32_t len) {
     if (f->kind == FK_PIPE_R) {
         return pipe_read(f->p, dst, len);
     }
-    if (f->writing || !f->e) {
-        return -1;
-    }
-    int got = qfs_read_range(f->e, f->pos, dst, len);
-    if (got > 0) {
-        f->pos += (uint32_t)got;
-    }
-    return got;
+    return -38; /* 没有文件句柄这回事了 */
 }
 
 int kfile_write(int fd, const void *src, uint32_t len) {
@@ -215,33 +185,7 @@ int kfile_write(int fd, const void *src, uint32_t len) {
     if (f->kind == FK_PIPE_W) {
         return pipe_write(f->p, src, len);
     }
-    if (!f->writing) {
-        return -1;
-    }
-    if (f->len + len > f->cap) {
-        uint32_t want = f->cap ? f->cap : 4096;
-        while (want < f->len + len) {
-            want *= 2;
-        }
-        uint8_t *nb = (uint8_t *)kmalloc(want);
-        if (!nb) {
-            return -2;
-        }
-        for (uint32_t i = 0; i < f->len; i++) {
-            nb[i] = f->buf[i];
-        }
-        if (f->buf) {
-            kfree(f->buf);
-        }
-        f->buf = nb;
-        f->cap = want;
-    }
-    const uint8_t *s = (const uint8_t *)src;
-    for (uint32_t i = 0; i < len; i++) {
-        f->buf[f->len + i] = s[i];
-    }
-    f->len += len;
-    return (int)len;
+    return -38; /* 内核不写盘：写路径在 fsd.qe 里 */
 }
 
 int kfile_close(int fd) {
@@ -252,23 +196,9 @@ int kfile_close(int fd) {
     int rc = 0;
     if (f->kind == FK_PIPE_R || f->kind == FK_PIPE_W) {
         pipe_close_end(f->p, f->kind == FK_PIPE_W);
-        f->used = 0;
-        f->p = 0;
-        return 0;
-    }
-    if (f->writing) {
-        rc = qfs_write_file(f->name, f->buf ? f->buf : (const void *)"", f->len, 0);
-        kprintf("[fs] close %s, %lu bytes -> %s\n", f->name,
-                (unsigned long)f->len, rc == 0 ? "written" : "FAILED");
-    } else {
-        kprintf("[fs] close %s at %lu\n", f->name, (unsigned long)f->pos);
-    }
-    if (f->buf) {
-        kfree(f->buf);
     }
     f->used = 0;
-    f->buf = 0;
-    f->len = f->cap = f->pos = 0;
+    f->p = 0;
     return rc;
 }
 
@@ -501,9 +431,8 @@ int kfile_give_pipe(struct pipe *p, int writing, int to_tid) {
 }
 
 int kfile_unlink(const char *name) {
-    int rc = qfs_delete(name);
-    kprintf("[fs] unlink %s -> %s\n", name, rc == 0 ? "gone" : "FAILED");
-    return rc;
+    (void)name;
+    return -38; /* 删文件也归 fsd.qe */
 }
 
 /* 从用户地址拷一个 NUL 结尾的路径进内核缓冲 */

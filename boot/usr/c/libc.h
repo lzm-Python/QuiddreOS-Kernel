@@ -25,6 +25,18 @@ long sys_screen_map(void *info);
 long sys_screen_release(void);
 long sys_display(void *info);
 long sys_tasks(char *buf, int max);
+long sys_fs_key(void);
+long sys_spawn_image(const void *img, unsigned len, const char *args);
+long sys_wait(int tid, int *code);
+long sys_setprio(int tid, int prio);
+long sys_futex(int *addr, int op, int val, int ms);
+long sys_args(char *buf, int max);
+long sys_time(void *t);
+long sys_power(int mode);
+long sys_pci(char *buf, int max);
+long sys_cap_admin(void *out);
+long sys_cap_check(long v);
+long sys_brk(void *addr);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);
