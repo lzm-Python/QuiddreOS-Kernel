@@ -15,7 +15,31 @@ struct screen_info {
 static int W, H, PT, OF;
 static unsigned *base;
 
+/* 裁剪框：窗口内容一律不许画到自己外面去 */
+static int cx0, cy0, cx1, cy1;
+
+static void clip_all(void) {
+    cx0 = 0;
+    cy0 = 0;
+    cx1 = W;
+    cy1 = H;
+}
+
+static void clip_win(int x, int y, int w, int h) {
+    cx0 = x < 0 ? 0 : x;
+    cy0 = y < 0 ? 0 : y;
+    cx1 = x + w > W ? W : x + w;
+    cy1 = y + h > H ? H : y + h;
+}
+
 static void fill(int x, int y, int w, int h, unsigned c) {
+    if (x < cx0) { w -= cx0 - x; x = cx0; }
+    if (y < cy0) { h -= cy0 - y; y = cy0; }
+    if (x + w > cx1) { w = cx1 - x; }
+    if (y + h > cy1) { h = cy1 - y; }
+    if (w <= 0 || h <= 0) {
+        return;
+    }
     for (int j = 0; j < h; j++) {
         int yy = y + j;
         if (yy < 0 || yy >= H) {
@@ -144,19 +168,20 @@ static int hit_body(struct win *w, int x, int y) {
 
 static char line[80];
 static int llen;
-static char out[10][64];
+#define OUT_LINES 18
+static char out[OUT_LINES][64];
 static int out_n;
 static char lbuf[2048];
 static char fbuf[4096];
 
 static void push_out(const char *s) {
-    if (out_n == 10) {
-        for (int i = 1; i < 10; i++) {
+    if (out_n == OUT_LINES) {
+        for (int i = 1; i < OUT_LINES; i++) {
             for (int k = 0; k < 64; k++) {
                 out[i - 1][k] = out[i][k];
             }
         }
-        out_n = 9;
+        out_n = OUT_LINES - 1;
     }
     int i = 0;
     for (; s[i] && i < 63; i++) {
@@ -179,6 +204,102 @@ static int same(const char *a, const char *b) {
 }
 
 static int g_quit;
+
+/* ---------- ring3 文件服务客户端 ----------
+ * 内核不再替用户读盘：连上 fsd.qe 登记的 fs.req / fs.rep 两条管道说话。
+ */
+struct fsreq {
+    unsigned int op, off, len, flags;
+    char name[40];
+    unsigned int pad;
+};
+struct fsrep {
+    int status;
+    unsigned int len, files, total, used;
+    char model[41];
+    unsigned char pad[3];
+};
+enum { FS_OP_INFO = 1, FS_OP_LIST = 2, FS_OP_READ = 3 };
+
+static int g_frq = -1;
+static int g_frp = -1;
+
+static int fs_svc(void) {
+    if (g_frq >= 0) {
+        return 0;
+    }
+    int a = (int)sys_connect("fs.req");
+    int b = (int)sys_connect("fs.rep");
+    if (a < 0 || b < 0) {
+        g_frq = -1;
+        g_frp = -1;
+        return -1;
+    }
+    g_frq = a;
+    g_frp = b;
+    sys_set_nonblock(g_frp, 1);
+    return 0;
+}
+
+static int fs_wait(void *dst, int len) {
+    unsigned char *p = (unsigned char *)dst;
+    int got = 0;
+    for (int t = 0; t < 500 && got < len; t++) {
+        long n = sys_read(g_frp, p + got, len - got);
+        if (n > 0) {
+            got += (int)n;
+            t = 0;
+        } else {
+            sys_sleep(2);
+        }
+    }
+    return got == len ? 0 : -1;
+}
+
+/* 一次调用：发 44 字节请求，收 64 字节头（READ/LIST 再收 len 字节正文） */
+static int fs_call(int op, const char *name, unsigned int off, unsigned int len,
+                   char *out, int outmax) {
+    if (fs_svc() != 0) {
+        return -9;
+    }
+    struct fsreq q;
+    unsigned char *qp = (unsigned char *)&q;
+    for (unsigned i = 0; i < sizeof(q); i++) {
+        qp[i] = 0;
+    }
+    q.op = (unsigned int)op;
+    q.off = off;
+    q.len = (unsigned int)len;
+    if (name) {
+        int k = 0;
+        for (; name[k] && k < 39; k++) {
+            q.name[k] = name[k];
+        }
+        q.name[k] = 0;
+    }
+    if (sys_write(g_frq, &q, sizeof(q)) != (long)sizeof(q)) {
+        return -8;
+    }
+    struct fsrep r;
+    if (fs_wait(&r, sizeof(r)) != 0) {
+        return -7;
+    }
+    if (r.status != 0) {
+        return r.status;
+    }
+    if (r.len && out) {
+        unsigned int want = r.len;
+        if (want > (unsigned int)outmax) {
+            want = (unsigned int)outmax;
+        }
+        if (fs_wait(out, (int)want) != 0) {
+            return -6;
+        }
+        return (int)want;
+    }
+    return 0;
+}
+
 
 static void run_line(void) {
     if (llen == 0) {
@@ -203,63 +324,88 @@ static void run_line(void) {
         push_out("QK 0.2 BASIS, WM.QE RING3");
     } else if (same(line, "ls")) {
         clear_out();
-        long n = sys_fs_list(lbuf, (int)sizeof(lbuf));
+        int n = fs_call(FS_OP_LIST, 0, 0, 0, lbuf, (int)sizeof(lbuf));
         if (n <= 0) {
-            push_out("LS: NO FILESYSTEM");
+            push_out(n == -4 || n == -9 ? "LS: FS SERVICE DOWN" : "LS: NO FILESYSTEM");
         } else {
             int i = 0;
             int lines = 0;
-            while (i < (int)n && lines < 10) {
+            while (i < n && lines < OUT_LINES - 2) {
                 char one[64];
                 int j = 0;
-                while (i < (int)n && lbuf[i] != '\n' && j < 60) {
+                while (i < n && lbuf[i] != '\n' && j < 52) {
                     one[j++] = lbuf[i++];
                 }
-                while (i < (int)n && lbuf[i] != '\n') {
+                int more = (i < n && lbuf[i] == '\n');
+                while (i < n && lbuf[i] != '\n') {
                     i++;
                 }
-                i++;
+                if (more) {
+                    i++;
+                }
                 one[j] = 0;
                 push_out(one);
                 lines++;
+            }
+            if (i < n) {
+                push_out("... MORE");
             }
         }
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 't' && line[3] == ' ') {
         const char *nm = line + 4;
         clear_out();
-        long n = sys_fs_read(nm, fbuf, (int)sizeof(fbuf));
-        if (n <= 0) {
-            push_out("CAT: NOT FOUND");
-        } else {
-            int i = 0;
-            int lines = 0;
-            char one[64];
-            int j = 0;
-            int started = 0;
-            while (i < (int)n && lines < 9) {
-                char ch = fbuf[i++];
+        int lines = 0;
+        char one[64];
+        int j = 0;
+        int total = 0;
+        int empty = 1;
+        for (unsigned int off = 0; off < 32768 && lines < 240; off += 1000) {
+            int n = fs_call(FS_OP_READ, nm, off, 1000, fbuf, (int)sizeof(fbuf));
+            if (n == -4) {
+                push_out("CAT: NOT FOUND");
+                empty = 0;
+                break;
+            }
+            if (n < 0) {
+                push_out("CAT: FS SERVICE DOWN");
+                empty = 0;
+                break;
+            }
+            total += n;
+            for (int i = 0; i < n && lines < 240; i++) {
+                char ch = fbuf[i];
                 if (ch == '\n') {
                     one[j] = 0;
                     push_out(j ? one : " ");
                     lines++;
                     j = 0;
-                    started = 0;
                     continue;
                 }
+                if (ch == '\r') {
+                    continue;
+                }
+                empty = 0;
                 one[j++] = ch;
-                started = 1;
-                if (j >= 44) { /* 窗口放不下就折行，别把字切掉 */
+                if (j >= 50) {
                     one[j] = 0;
                     push_out(one);
                     lines++;
                     j = 0;
                 }
             }
-            if (j > 0 && lines < 9) {
-                one[j] = 0;
-                push_out(one);
+            if (n < 1000) {
+                break;
             }
-            (void)started;
+        }
+        if (j > 0 && lines < 240) {
+            one[j] = 0;
+            push_out(one);
+        }
+        if (empty && total == 0) {
+            push_out("CAT: EMPTY FILE");
+        }
+        if (lines >= 120) {
+            push_out("... TRUNCATED");
         }
     } else if (same(line, "clear")) {
         clear_out();
@@ -311,7 +457,7 @@ int main(void) {
     base = (unsigned *)(SCR_VA + (unsigned long)OF * 4);
     printf("[wm] screen %dx%d pitch %d, events on fd 5\n", W, H, PT);
 
-    wins[0].x = 70;  wins[0].y = 80;  wins[0].w = 700; wins[0].h = 400;
+    wins[0].x = 40;  wins[0].y = 60;  wins[0].w = 640; wins[0].h = 660;
     wins[0].title = "TERMINAL - USER SPACE"; wins[0].accent = 0x4FA8FF;
     wins[1].x = 820; wins[1].y = 80;  wins[1].w = 410; wins[1].h = 300;
     wins[1].title = "INPUT"; wins[1].accent = 0x58D68D;
@@ -389,6 +535,7 @@ int main(void) {
         prev_btn = cbtn;
 
         /* 背景 */
+        clip_all();
         for (int y = 0; y < H; y++) {
             unsigned r = (unsigned)(8 + y * 16 / H);
             unsigned g = (unsigned)(14 + y * 26 / H);
@@ -408,6 +555,7 @@ int main(void) {
             int i = order[k];
             struct win *w = &wins[i];
             int focus = (k == 1);
+            clip_win(w->x, w->y, w->w, w->h);
             fill(w->x, w->y, w->w, w->h, 0x0E1526);
             frame(w->x, w->y, w->w, w->h, focus ? w->accent : 0x2C4066, 1);
             fill(w->x + 1, w->y + 1, w->w - 2, 26, focus ? 0x16233A : 0x121A2C);
@@ -419,6 +567,7 @@ int main(void) {
         /* 终端内容 */
         {
             struct win *w = &wins[0];
+            clip_win(w->x + 1, w->y + 28, w->w - 2, w->h - 29);
             for (int i = 0; i < out_n; i++) {
                 text(w->x + 16, w->y + 44 + i * 26, out[i], 2, 0xBFD4F2);
             }
@@ -433,6 +582,7 @@ int main(void) {
         /* 输入窗口内容 */
         {
             struct win *w = &wins[1];
+            clip_win(w->x + 1, w->y + 28, w->w - 2, w->h - 29);
             char b[32];
             text(w->x + 16, w->y + 46, "MOUSE", 2, 0x8FB4E8);
             int j = 0;
@@ -477,6 +627,7 @@ int main(void) {
         text(118, H - 20, "SH", 2, 0x8FB4E8);
         text(180, H - 22, "TYPE QUIT + ENTER TO GIVE THE SCREEN BACK", 2, 0x8FB4E8);
 
+        clip_all();
         draw_cursor();
 
         t++;

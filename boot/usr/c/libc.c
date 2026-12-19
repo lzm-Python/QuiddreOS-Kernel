@@ -23,13 +23,10 @@ void sys_sleep(int ms) { sc6(14, ms, 0, 0); }
 long sys_surface(int w, int h) { return sc6(15, w, h, 0); }
 long sys_screen_map(void *info) { return sc6(16, (long)info, 0, 0); }
 long sys_screen_release(void) { return sc6(17, 0, 0, 0); }
-long sys_fs_list(char *buf, int max) { return sc6(18, (long)buf, max, 0); }
-long sys_fs_read(const char *name, char *buf, int len) { return sc6(19, (long)name, (long)buf, len); }
-long sys_fs_stat(const char *name) { return sc6(20, (long)name, 0, 0); }
 
 size_t strlen(const char *s) {
     size_t n = 0;
-    while (s[n]) {
+    while (s && s[n]) {
         n++;
     }
     return n;

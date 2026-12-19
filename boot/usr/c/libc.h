@@ -23,9 +23,6 @@ void sys_sleep(int ms);
 long sys_surface(int w, int h);
 long sys_screen_map(void *info);
 long sys_screen_release(void);
-long sys_fs_list(char *buf, int max);
-long sys_fs_read(const char *name, char *buf, int len);
-long sys_fs_stat(const char *name);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);

@@ -12,7 +12,7 @@
  *   写：>=0 写进去多少，-1 = 缓冲已满
  */
 
-#define MAX_PIPES  8
+#define MAX_PIPES  16
 #define PIPE_BYTES 4096
 
 struct pipe {

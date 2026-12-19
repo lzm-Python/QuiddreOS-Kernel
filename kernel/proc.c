@@ -409,102 +409,11 @@ void syscall_dispatch(struct regs *r) {
     case 15: /* surface(w, h)：把一块像素内存映射到 0x7000000 */
         r->rax = (uint64_t)(int64_t)surface_create((int)sched_current(), (int)r->rdi, (int)r->rsi);
         return;
-    case 18: { /* fs_list(buf, max)：把文件表按 "name size\n" 交给用户态 */
-        int max = (int)r->rsi;
-        if (max <= 0 || max > 8192) {
-            r->rax = (uint64_t)(int64_t)-9;
-            return;
-        }
-        uint64_t pml4 = sched_cr3((int)sched_current());
-        if (!pml4 || !fs_ready()) {
-            r->rax = (uint64_t)(int64_t)-1;
-            return;
-        }
-        char tmp[4096];
-        int n = 0;
-        for (int i = 0; i < FS_MAX_FILES; i++) {
-            struct qfs_entry *e = qfs_at(i);
-            if (!e) {
-                continue;
-            }
-            int len = 0;
-            while (e->name[len] && len < 39) {
-                len++;
-            }
-            if (n + len + 14 > 4000) {
-                break;
-            }
-            for (int k = 0; k < len; k++) {
-                tmp[n++] = e->name[k];
-            }
-            tmp[n++] = ' ';
-            char num[16];
-            int m = 0;
-            uint32_t v = e->size;
-            if (!v) {
-                num[m++] = '0';
-            }
-            while (v) {
-                num[m++] = (char)('0' + (v % 10));
-                v /= 10;
-            }
-            while (m > 0) {
-                tmp[n++] = num[--m];
-            }
-            tmp[n++] = '\n';
-        }
-        if (n > max) {
-            n = max;
-        }
-        if (n && vmm_copy_to_user(pml4, r->rdi, tmp, (uint32_t)n) < 0) {
-            r->rax = (uint64_t)(int64_t)-12;
-            return;
-        }
-        r->rax = (uint64_t)n;
+    case 18: /* 旧的文件系统调用已废除：文件由 ring3 的 fsd.qe 通过 fs.req/fs.rep 服务提供 */
+    case 19:
+    case 20:
+        r->rax = (uint64_t)(int64_t)-38; /* ENOSYS：内核不再代读文件 */
         return;
-    }
-    case 19: { /* fs_read(name, buf, len) */
-        char name[41];
-        uint64_t pml4 = sched_cr3((int)sched_current());
-        if (!pml4 || !fs_ready() || user_str(r->rdi, name, 40) < 0) {
-            r->rax = (uint64_t)(int64_t)-1;
-            return;
-        }
-        struct qfs_entry *e = qfs_find(name);
-        if (!e) {
-            r->rax = (uint64_t)(int64_t)-3;
-            return;
-        }
-        int len = (int)r->rdx;
-        if (len > (int)e->size) {
-            len = (int)e->size;
-        }
-        if (len > 4096) {
-            len = 4096;
-        }
-        char buf[4096];
-        int got = qfs_read_range(e, 0, buf, (uint32_t)len);
-        if (got <= 0) {
-            r->rax = (uint64_t)(int64_t)-4;
-            return;
-        }
-        if (vmm_copy_to_user(pml4, r->rsi, buf, (uint32_t)got) < 0) {
-            r->rax = (uint64_t)(int64_t)-12;
-            return;
-        }
-        r->rax = (uint64_t)got;
-        return;
-    }
-    case 20: { /* fs_stat(name) -> 大小，找不到给 -3 */
-        char name[41];
-        if (!fs_ready() || user_str(r->rdi, name, 40) < 0) {
-            r->rax = (uint64_t)(int64_t)-1;
-            return;
-        }
-        struct qfs_entry *e = qfs_find(name);
-        r->rax = e ? (uint64_t)e->size : (uint64_t)(int64_t)-3;
-        return;
-    }
     case 16: /* screen_map(info)：帧缓冲整段映射到 0x8000000 */
         r->rax = (uint64_t)screen_map((int)sched_current(), r->rdi);
         return;

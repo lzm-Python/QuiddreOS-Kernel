@@ -199,6 +199,16 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - 盘上存在 `wm.boot` 时开机直接把屏幕与输入交给 `wm.qe`；`quit` 后回内核默认桌面。
 - 坑：占屏判定要记住 wm 任务号，不能看 `screen_owner()`（wm 还没 map 时会误判成已退出）。
 
+## 第十五批：文件系统变成 ring3 服务
+
+- `fsd.qe` 自己开两条管道，把两端登记为 `fs.req` / `fs.rep`；任何 ring3 程序 `sys_connect` 后就能读文件。
+- 协议 44 B 请求 / 64 B 答复头：`1 INFO`、`2 LIST`（回 `name size\n` 文本）、`3 READ`（`off`/`len`，单次 ≤ 3000 B）。
+- 写 / 删 / mkfs 不对普通客户端开放（`-5`），仍走内核私有通道。
+- 内核系统调用 **18/19/20 全部废除**（`-38 ENOSYS`），`libc` 里 `sys_fs_*` 三个封装删除：内核不再有任何"替用户读文件"的入口。
+- 修错：`MAX_PIPES` 8 → 16（否则 fsd 两条常驻管道挤掉驱动场景）；wm 终端 18 行 / 760×640→640×660 并加裁剪框，文字不再画到别的窗口上；fsd 启动 `printf` 参数修正。
+- `wm.qe` 的 `ls` 超出补 `... MORE`，`cat` 按偏移分块读（≤32 KiB），50 列折行。
+- 截图：`build/s5-33-ls.png`、`build/s5-34-cat.png`、`build/s7-3-autowm-ls.png`。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

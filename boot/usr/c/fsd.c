@@ -540,6 +540,175 @@ static void reply(struct fsrep *r) {
     sys_write(4, r, sizeof(*r));
 }
 
+/* ---------- 对 ring3 客户端的服务端 ---------- */
+
+static int g_urep = -1; /* fsd 自己留着的写端，客户端连 "fs.rep" 拿到读端 */
+
+static void u_send(struct fsrep *r, const unsigned char *payload, unsigned int len) {
+    if (g_urep < 0) {
+        return;
+    }
+    sys_write(g_urep, r, sizeof(*r));
+    if (payload && len) {
+        unsigned int off = 0;
+        while (off < len) {
+            unsigned int chunk = len - off;
+            if (chunk > 3000) {
+                chunk = 3000;
+            }
+            long w = sys_write(g_urep, payload + off, chunk);
+            if (w <= 0) {
+                break;
+            }
+            off += (unsigned int)w;
+        }
+    }
+}
+
+static int append_num(char *b, int n, unsigned int v) {
+    char t[16];
+    int m = 0;
+    if (!v) {
+        t[m++] = '0';
+    }
+    while (v) {
+        t[m++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (m > 0) {
+        b[n++] = t[--m];
+    }
+    return n;
+}
+
+static void serve_user(struct fsreq *q) {
+    static char lb[3200];
+    struct fsrep r;
+    unsigned char *rp = (unsigned char *)&r;
+    for (unsigned i = 0; i < sizeof(r); i++) {
+        rp[i] = 0;
+    }
+    r.status = 0;
+
+    if (q->op == FS_OP_INFO) {
+        r.files = g_sb.file_count;
+        r.total = g_sectors;
+        r.used = used_sectors();
+        for (int i = 0; i < 41; i++) {
+            r.model[i] = g_model[i];
+        }
+        u_send(&r, 0, 0);
+    } else if (q->op == FS_OP_LIST) {
+        int n = 0;
+        for (int i = 0; i < QFS_MAX_FILES && n < 3100; i++) {
+            if (!g_table[i].name[0]) {
+                continue;
+            }
+            int len = 0;
+            while (g_table[i].name[len] && len < 39) {
+                len++;
+            }
+            if (n + len + 16 > 3100) {
+                break;
+            }
+            for (int k = 0; k < len; k++) {
+                lb[n++] = g_table[i].name[k];
+            }
+            lb[n++] = ' ';
+            n = append_num(lb, n, g_table[i].size);
+            lb[n++] = '\n';
+        }
+        r.len = (unsigned int)n;
+        r.files = g_sb.file_count;
+        u_send(&r, (const unsigned char *)lb, (unsigned int)n);
+    } else if (q->op == FS_OP_READ) {
+        struct qfs_entry *e = tbl_find(q->name);
+        if (!e) {
+            r.status = -4;
+            u_send(&r, 0, 0);
+            return;
+        }
+        unsigned int off = q->off;
+        unsigned int len = q->len;
+        if (off >= e->size) {
+            r.status = 0;
+            r.len = 0;
+            u_send(&r, 0, 0);
+            return;
+        }
+        if (off + len > e->size) {
+            len = e->size - off;
+        }
+        if (len > 3000) {
+            len = 3000;
+        }
+        int got = qfs_read(e, off, (unsigned char *)WIN_VA, len);
+        r.status = got < 0 ? got : 0;
+        r.len = got < 0 ? 0 : (unsigned int)got;
+        u_send(&r, (const unsigned char *)WIN_VA, got < 0 ? 0 : (unsigned int)got);
+    } else {
+        r.status = -5; /* 用户端只读，写/删/格式化留在内核那条私有通道上 */
+        u_send(&r, 0, 0);
+    }
+}
+
+static void serve_kernel(struct fsreq *q) {
+    struct fsrep r;
+    unsigned char *rp = (unsigned char *)&r;
+    for (unsigned i = 0; i < sizeof(r); i++) {
+        rp[i] = 0;
+    }
+    r.status = 0;
+
+    if (q->op == FS_OP_INFO) {
+        if (q->flags && q->len) { /* 第一次 INFO 顺带把内存盘长度带过来 */
+            g_mod_len = q->len;
+            if (!g_backend && mount_mod() != 0) {
+                printf("[fsd] ramdisk image rejected\n");
+            }
+        }
+        if (!g_backend) {
+            r.status = -2;
+        }
+        r.files = g_sb.file_count;
+        r.total = g_sectors;
+        r.used = used_sectors();
+        for (int i = 0; i < 41; i++) {
+            r.model[i] = g_model[i];
+        }
+        reply(&r);
+    } else if (q->op == FS_OP_LIST) {
+        for (int i = 0; i < QFS_MAX_FILES; i++) {
+            for (int k = 0; k < 64; k++) {
+                WIN_VA[i * 64 + k] = ((unsigned char *)&g_table[i])[k];
+            }
+        }
+        r.len = QFS_MAX_FILES * 64;
+        r.files = g_sb.file_count;
+        reply(&r);
+    } else if (q->op == FS_OP_READ) {
+        struct qfs_entry *e = tbl_find(q->name);
+        int got = e ? qfs_read(e, q->off, (unsigned char *)WIN_VA, q->len) : -4;
+        r.status = got < 0 ? got : 0;
+        r.len = got < 0 ? 0 : (unsigned int)got;
+        reply(&r);
+    } else if (q->op == FS_OP_WRITE) {
+        int w = qfs_write_file(q->name, (const unsigned char *)WIN_VA, q->len);
+        r.status = w;
+        r.len = w == 0 ? q->len : 0;
+        reply(&r);
+    } else if (q->op == FS_OP_DEL) {
+        r.status = qfs_delete(q->name);
+        reply(&r);
+    } else if (q->op == FS_OP_MKFS) {
+        r.status = qfs_mkfs();
+        reply(&r);
+    } else {
+        r.status = -5;
+        reply(&r);
+    }
+}
+
 int main(void) {
     int fd3 = 3;
     puts("[fsd] fsd.qe up: ata ports and qfs layout are mine now");
@@ -552,66 +721,34 @@ int main(void) {
         printf("[fsd] qfs on disk: rc=%d\n", rc);
     }
 
+    /* 开两条自己的管道，把"能被别的用户态程序连"的那两端登记成名字 */
+    int rq[2];
+    int rp[2];
+    if (sys_pipe(rq) == 0 && sys_pipe(rp) == 0) {
+        long a = sys_register("fs.req", rq[1]); /* 客户端连这个写请求 */
+        long b = sys_register("fs.rep", rp[0]); /* 客户端连这个读答复 */
+        g_urep = rp[1];
+        printf("[fsd] ring3 fs service: fs.req=%d fs.rep=%d self=%d\n", (int)a, (int)b, rp[1]);
+    } else {
+        puts("[fsd] cannot create service pipes, staying kernel-only");
+    }
+    sys_set_nonblock(fd3, 1);
+    if (g_urep >= 0) {
+        sys_set_nonblock(rq[0], 1);
+    }
+
     struct fsreq q;
     for (;;) {
-        long n = sys_read(fd3, &q, sizeof(q));
-        if (n != (long)sizeof(q)) {
-            printf("[fsd] request pipe closed (%d)\n", n);
-            return 0;
+        long n = sys_read(rq[0], &q, sizeof(q));
+        if (n == (long)sizeof(q)) {
+            serve_user(&q);
+            continue;
         }
-        struct fsrep r;
-        unsigned char *rp = (unsigned char *)&r;
-        for (unsigned i = 0; i < sizeof(r); i++) {
-            rp[i] = 0;
+        n = sys_read(fd3, &q, sizeof(q));
+        if (n == (long)sizeof(q)) {
+            serve_kernel(&q);
+            continue;
         }
-        r.status = 0;
-
-        if (q.op == FS_OP_INFO) {
-            if (q.flags && q.len) { /* 第一次 INFO 顺带把内存盘长度带过来 */
-                g_mod_len = q.len;
-                if (!g_backend && mount_mod() != 0) {
-                    printf("[fsd] ramdisk image rejected\n");
-                }
-            }
-            if (!g_backend) {
-                r.status = -2;
-            }
-            r.files = g_sb.file_count;
-            r.total = g_sectors;
-            r.used = used_sectors();
-            for (int i = 0; i < 41; i++) {
-                r.model[i] = g_model[i];
-            }
-            reply(&r);
-        } else if (q.op == FS_OP_LIST) {
-            for (int i = 0; i < QFS_MAX_FILES; i++) {
-                for (int k = 0; k < 64; k++) {
-                    WIN_VA[i * 64 + k] = ((unsigned char *)&g_table[i])[k];
-                }
-            }
-            r.len = QFS_MAX_FILES * 64;
-            r.files = g_sb.file_count;
-            reply(&r);
-        } else if (q.op == FS_OP_READ) {
-            struct qfs_entry *e = tbl_find(q.name);
-            int got = e ? qfs_read(e, q.off, (unsigned char *)WIN_VA, q.len) : -4;
-            r.status = got < 0 ? got : 0;
-            r.len = got < 0 ? 0 : (unsigned int)got;
-            reply(&r);
-        } else if (q.op == FS_OP_WRITE) {
-            int w = qfs_write_file(q.name, (const unsigned char *)WIN_VA, q.len);
-            r.status = w;
-            r.len = w == 0 ? q.len : 0;
-            reply(&r);
-        } else if (q.op == FS_OP_DEL) {
-            r.status = qfs_delete(q.name);
-            reply(&r);
-        } else if (q.op == FS_OP_MKFS) {
-            r.status = qfs_mkfs();
-            reply(&r);
-        } else {
-            r.status = -5;
-            reply(&r);
-        }
+        sys_sleep(2);
     }
 }
