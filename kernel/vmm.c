@@ -23,6 +23,8 @@ extern char __kernel_end[];
 #define PTE_OWN   (1ull << 9)   /* 软件位：这一页是内核替用户分配的，退出时要还 */
 #define PTE_PCD   (1ull << 4)   /* 关缓存：MMIO 寄存器 */
 #define PTE_NX    (1ull << 63)  /* 第十七批：W^X，开了 EFER.NXE 之后才有效 */
+#define PTE_PWT   (1ull << 3)   /* 写直达 */
+#define PTE_PAT   (1ull << 7)   /* 页级 PAT：配合 IA32_PAT.entry4 = WC，给帧缓冲用 */
 #define PTE_ADDR  0x000ffffffffff000ull
 
 static uint64_t g_hhdm;
@@ -61,6 +63,35 @@ static void map_page(uint64_t *pml4, uint64_t virt, uint64_t phys, uint64_t flag
     uint64_t *pd   = at(next_level(&pdpt[(virt >> 30) & 511]));
     uint64_t *pt   = at(next_level(&pd[(virt >> 21) & 511]));
     pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | flags | PTE_P;
+}
+
+/* 第二十批：写合并。帧缓冲是 MMIO，逐像素 UC 写慢到没法用；
+ * 把 IA32_PAT 的第 4 项设成 WC，再用 PTE_PAT 指过去，顺序大块写才能跑满带宽。 */
+static void enable_pat_wc(void) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+    if (!(d & (1u << 16))) {
+        kprintf("[vmm] pat: cpu does not expose it, fb stays uncached\n");
+        return;
+    }
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x277));
+    /* entry0..3 = WB/WT/UC-/UC，entry4 改 WC(0x01) */
+    uint64_t v = ((uint64_t)hi << 32) | lo;
+    v = (v & ~(0x7ull << 32)) | (0x01ull << 32);
+    __asm__ volatile("wrmsr" : : "a"((uint32_t)v), "d"((uint32_t)(v >> 32)), "c"(0x277));
+    kprintf("[vmm] pat: fb pages will be write-combining\n");
+}
+
+static uint64_t next_level_user(uint64_t *entry);
+
+/* 帧缓冲专用：写合并、不要缓存行回写，一次 memcpy 直达显存 */
+void vmm_map_user_fb(uint64_t pml4_phys, uint64_t virt, uint64_t phys) {
+    uint64_t *pml4 = at(pml4_phys);
+    uint64_t *pdpt = at(next_level_user(&pml4[(virt >> 39) & 511]));
+    uint64_t *pd = at(next_level_user(&pdpt[(virt >> 30) & 511]));
+    uint64_t *pt = at(next_level_user(&pd[(virt >> 21) & 511]));
+    pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U | PTE_PAT;
 }
 
 /* 用户页走的这条链路上，每一级都要带 U 位，否则 CPL3 取指就 #PF */
@@ -119,6 +150,7 @@ void vmm_init(void) {
     enable_nx();
     enable_smep();
     enable_smap();
+    enable_pat_wc();
 
     /* everything RAM, plus the framebuffer which lives up in MMIO space */
     uint64_t top = pmm_highest_usable();

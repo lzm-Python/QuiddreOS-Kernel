@@ -38,7 +38,7 @@ long screen_map(int tid, uint64_t info_uva) {
         return -4;
     }
     for (int i = 0; i < pages; i++) {
-        vmm_map_user_shared(pml4, SCREEN_VA + (uint64_t)i * 4096, base + (uint64_t)i * 4096);
+        vmm_map_user_fb(pml4, SCREEN_VA + (uint64_t)i * 4096, base + (uint64_t)i * 4096);
     }
 
     uint32_t *px = 0;

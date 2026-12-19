@@ -13,7 +13,8 @@ struct screen_info {
 #define SCR_VA 0x8000000
 
 static int W, H, PT, OF;
-static unsigned *base;
+static unsigned *base;   /* 真帧缓冲（MMIO，慢） */
+static unsigned *cv;     /* 离屏画布（普通内存，快） */
 
 /* 裁剪框：窗口内容一律不许画到自己外面去 */
 static int cx0, cy0, cx1, cy1;
@@ -45,12 +46,27 @@ static void fill(int x, int y, int w, int h, unsigned c) {
         if (yy < 0 || yy >= H) {
             continue;
         }
-        unsigned *row = (unsigned *)&base[yy * PT];
+        unsigned *row = cv + (unsigned long)yy * W;
         for (int i = 0; i < w; i++) {
             int xx = x + i;
             if (xx >= 0 && xx < W) {
                 row[xx] = c;
             }
+        }
+    }
+}
+
+/* 一帧画完再一次性推给帧缓冲：MMIO 上逐像素写太慢，顺序大块写才跟得上 */
+static void blit(void) {
+    int n8 = W / 2;
+    for (int y = 0; y < H; y++) {
+        unsigned long long *d8 = (unsigned long long *)((unsigned char *)base + (unsigned long)y * PT * 4);
+        unsigned long long *s8 = (unsigned long long *)(cv + (unsigned long)y * W);
+        for (int i = 0; i < n8; i++) {
+            d8[i] = s8[i];
+        }
+        if (W & 1) {
+            ((unsigned *)d8)[W - 1] = ((unsigned *)s8)[W - 1];
         }
     }
 }
@@ -949,6 +965,11 @@ int main(void) {
     PT = si.pitch_px;
     OF = si.off_px;
     base = (unsigned *)(SCR_VA + (unsigned long)OF * 4);
+    cv = (unsigned *)sys_mmap((unsigned long)(W * H * 4 + 4096), 3);
+    if (!cv) {
+        printf("[wm] no canvas\n");
+        return 1;
+    }
     printf("[wm] screen %dx%d pitch %d\n", W, H, PT);
 
     wins[0].x = 120; wins[0].y = 40;  wins[0].w = 620; wins[0].h = 660;
@@ -1272,6 +1293,7 @@ int main(void) {
 
         clip_all();
         draw_cursor();
+        blit();
 
         if ((t % 25) == 0) {
             clock_update();

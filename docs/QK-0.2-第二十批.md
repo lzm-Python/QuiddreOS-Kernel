@@ -50,7 +50,23 @@ make iso
 
 产物：`qk.iso`（21716992 B）、`qk.elf`（586360 B）。QEMU 与 VMware 均可直接引导。
 
-## 五、本批边界
+## 五、VMware 实机验证（这次是真机第一次跑起来）
+
+VMware 上第一版直接 #GP 死在 ACPI：XSDT 的条目是 8 字节，但循环按 4 字节步进，
+相邻两项被拼成 0x3feeecd800000000 这种垃圾地址去读签名 → 向量 13。
+QEMU 上因为表项高 32 位恰好是 0 才侥幸没炸。修法：XSDT 步进 8、RSDT 步进 4，
+表项地址必须在低 4 GiB 内，EBDA 段值超过 0xA0000 直接丢弃。
+
+第二轮暴露出显示性能：帧缓冲是 MMIO，UC 逐像素写，1280x800 一帧画不完，
+画面只能看到零碎几块。两处一起改：
+- 内核把 IA32_PAT 的第 4 项设成 WC（write-combining），帧缓冲页走 PTE_PAT 映射；
+- wm 改成离屏画布：在普通内存里画完一帧，再一次 blit 给显存。
+
+第三轮是时钟：VMware 默认 RTC 跟主机本地时间走，wm 再 +8 就跑到第二天。
+在 vmx 里写 `rtc.diffFromUTC = "0"` 让 RTC 走 UTC，界面按东八区显示，
+实机时钟与主机一致。
+
+## 六、本批边界
 
 仍然不做：SMP 启 AP、ATA DMA/IRQ14、USB、网卡、KASLR、VFS 目录树、fork/COW、
 mprotect、文件映射型 mmap、完整信号。这些在第十九批文档第十节已经说明原因。

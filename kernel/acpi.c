@@ -24,6 +24,9 @@ static int sig_eq(const char *a, const char *sig, int n) {
 static uint64_t find_rsdp(void) {
     uint8_t *hhdm = (uint8_t *)hhdm_offset();
     uint32_t ebda = (uint32_t)(*(volatile uint16_t *)(hhdm + 0x40E) << 4);
+    if (ebda >= 0xA0000) {
+        ebda = 0; /* 段值异常，别去读 */
+    }
     uint64_t candidates[2] = { ebda, 0xE0000ull };
     uint64_t lens[2] = { 1024, 0x20000 };
     for (int c = 0; c < 2; c++) {
@@ -64,10 +67,12 @@ int acpi_init(void) {
         return -1;
     }
     uint64_t fadt = 0;
-    for (uint32_t off = 36; off + 4 <= len; off += 4) {
+    /* XSDT 的条目是 8 字节，RSDT 是 4 字节：步进必须跟着走，否则会把相邻两项拼成垃圾地址 */
+    uint32_t step = (rev >= 2) ? 8 : 4;
+    for (uint32_t off = 36; off + step <= len; off += step) {
         uint64_t ent = (rev >= 2) ? *(uint64_t *)(t + off) : (uint64_t)(*(uint32_t *)(t + off));
-        if (!ent) {
-            continue;
+        if (!ent || ent >= 0x100000000ull) {
+            continue; /* 表一定在低 4 GiB，越界的就是坏项 */
         }
         uint8_t *d = (uint8_t *)(ent + hhdm_offset());
         if (sig_eq((char *)d, "FACP", 4)) {
@@ -136,9 +141,10 @@ int acpi_madt(struct acpi_madt *out) {
         return -1;
     }
     uint64_t madt = 0;
-    for (uint32_t off = 36; off + 4 <= len; off += 4) {
+    uint32_t step = (rev >= 2) ? 8 : 4;
+    for (uint32_t off = 36; off + step <= len; off += step) {
         uint64_t ent = (rev >= 2) ? *(uint64_t *)(t + off) : (uint64_t)(*(uint32_t *)(t + off));
-        if (!ent) {
+        if (!ent || ent >= 0x100000000ull) {
             continue;
         }
         uint8_t *d = (uint8_t *)(ent + hhdm_offset());

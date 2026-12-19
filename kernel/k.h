@@ -182,6 +182,7 @@ uint64_t vmm_map_mmio(uint64_t phys, uint64_t len);
 
 void vmm_map_user_flags(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
 void vmm_map_user_shared(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
+void vmm_map_user_fb(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
 void vmm_destroy_space(uint64_t pml4_phys);
 uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt);
 int vmm_copy_from_user(uint64_t pml4_phys, void *dst, uint64_t uva, uint32_t len);
