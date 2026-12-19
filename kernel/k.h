@@ -65,6 +65,7 @@ void mouse_set(int x, int y);
 void gui_init(void);
 void gui_task(void);
 int gui_suspended(void);
+int wm_start(void);
 void gui_suspend(int on);
 void gui_spin_entry(void);
 void gui_capture(char c);
@@ -173,6 +174,8 @@ extern void proc_leave(void);
 
 /* ata.c - primary master, LBA28, read only */
 #define SCHED_TASKS 12
+
+#define FS_MAX_FILES 128
 
 /* event.c：输入事件流 */
 struct pipe *event_pipe(void);

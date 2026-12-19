@@ -144,17 +144,19 @@ static int hit_body(struct win *w, int x, int y) {
 
 static char line[80];
 static int llen;
-static char out[6][64];
+static char out[10][64];
 static int out_n;
+static char lbuf[2048];
+static char fbuf[4096];
 
 static void push_out(const char *s) {
-    if (out_n == 6) {
-        for (int i = 1; i < 6; i++) {
+    if (out_n == 10) {
+        for (int i = 1; i < 10; i++) {
             for (int k = 0; k < 64; k++) {
                 out[i - 1][k] = out[i][k];
             }
         }
-        out_n = 5;
+        out_n = 9;
     }
     int i = 0;
     for (; s[i] && i < 63; i++) {
@@ -194,11 +196,71 @@ static void run_line(void) {
     push_out(echo);
 
     if (same(line, "help")) {
-        push_out("HELP VER CLEAR QUIT");
+        push_out("HELP LS CAT VER CLEAR QUIT");
         push_out("DRAG A TITLE BAR TO MOVE");
     } else if (same(line, "ver")) {
         push_out("QUIDDRE VEK OS 0.2 VERTEX");
         push_out("QK 0.2 BASIS, WM.QE RING3");
+    } else if (same(line, "ls")) {
+        clear_out();
+        long n = sys_fs_list(lbuf, (int)sizeof(lbuf));
+        if (n <= 0) {
+            push_out("LS: NO FILESYSTEM");
+        } else {
+            int i = 0;
+            int lines = 0;
+            while (i < (int)n && lines < 10) {
+                char one[64];
+                int j = 0;
+                while (i < (int)n && lbuf[i] != '\n' && j < 60) {
+                    one[j++] = lbuf[i++];
+                }
+                while (i < (int)n && lbuf[i] != '\n') {
+                    i++;
+                }
+                i++;
+                one[j] = 0;
+                push_out(one);
+                lines++;
+            }
+        }
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 't' && line[3] == ' ') {
+        const char *nm = line + 4;
+        clear_out();
+        long n = sys_fs_read(nm, fbuf, (int)sizeof(fbuf));
+        if (n <= 0) {
+            push_out("CAT: NOT FOUND");
+        } else {
+            int i = 0;
+            int lines = 0;
+            char one[64];
+            int j = 0;
+            int started = 0;
+            while (i < (int)n && lines < 9) {
+                char ch = fbuf[i++];
+                if (ch == '\n') {
+                    one[j] = 0;
+                    push_out(j ? one : " ");
+                    lines++;
+                    j = 0;
+                    started = 0;
+                    continue;
+                }
+                one[j++] = ch;
+                started = 1;
+                if (j >= 44) { /* 窗口放不下就折行，别把字切掉 */
+                    one[j] = 0;
+                    push_out(one);
+                    lines++;
+                    j = 0;
+                }
+            }
+            if (j > 0 && lines < 9) {
+                one[j] = 0;
+                push_out(one);
+            }
+            (void)started;
+        }
     } else if (same(line, "clear")) {
         clear_out();
     } else if (same(line, "quit") || same(line, "exit")) {

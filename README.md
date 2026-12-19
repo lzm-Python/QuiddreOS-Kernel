@@ -192,6 +192,13 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - `wm.qe` 重写：非阻塞读事件、画自己箭头光标、标题栏拖拽、点击置顶、命令行 help/ver/clear/quit。
 - 截图：`build/s5-31b-drag.png`（拖拽 + 焦点）、`build/s5-31-wm.png`（help 回显）。
 
+## 第十四批：用户态读文件 + 开机自举
+
+- 系统调用 18 `fs_list`、19 `fs_read`、20 `fs_stat`：内核只转发到 fsd.qe，文件逻辑仍全在 ring3。
+- `wm.qe` 终端支持 `ls` 与 `cat FILE`（超过 44 列自动折行）；链路 wm.qe → syscall → fsrpc → fsd.qe → ATA。
+- 盘上存在 `wm.boot` 时开机直接把屏幕与输入交给 `wm.qe`；`quit` 后回内核默认桌面。
+- 坑：占屏判定要记住 wm 任务号，不能看 `screen_owner()`（wm 还没 map 时会误判成已退出）。
+
 ## 版权
 
 © 2026 Quiddre (LZM). All Rights Reserved. 30 年不闭源。

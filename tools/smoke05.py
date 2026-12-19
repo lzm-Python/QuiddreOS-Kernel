@@ -169,6 +169,16 @@ def main():
             key("ret")
             time.sleep(1.0)
             shot("s5-31-wm.ppm")
+            for ch in "ls":
+                key(ch)
+            key("ret")
+            time.sleep(1.2)
+            shot("s5-33-ls.ppm")
+            for ch in "cat readme.txt":
+                key({" ": "spc", ".": "dot", "-": "minus"}.get(ch, ch))
+            key("ret")
+            time.sleep(1.5)
+            shot("s5-34-cat.ppm")
             for ch in "quit":
                 key(ch)
             key("ret")

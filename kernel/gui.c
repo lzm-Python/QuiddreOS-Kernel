@@ -63,6 +63,7 @@ static int g_order[MAX_WINS] = { 0, 1, 2, 3 }; /* 底 -> 顶 */
 static int g_focus = 1;
 static int g_drag = -1;
 static int g_suspend; /* 整块屏幕交给 ring3 的时候，内核一帧都不画 */
+static int g_wm_tid = -1; /* 正在占屏的那个 wm 任务，别靠 screen_owner 猜（它可能还没 map 完） */
 static int g_drag_dx, g_drag_dy;
 
 /* 脏矩形：只重画变过的地方，拖窗口时不必整屏刷 */
@@ -375,6 +376,31 @@ static void draw_app_body(int x, int y, int w, int h) {
     n = append_num(b, n, (uint64_t)tid);
     b[n] = 0;
     gfx_text(x + 8, y + h - 16, b, col(C_DIM));
+}
+
+/* 把屏幕和输入交给 wm.qe：返回 1 成功，0 失败（失败时画面留在内核） */
+int wm_start(void) {
+    if (screen_owner() >= 0) {
+        gui_log("wm: screen already owned by a ring3 process");
+        return 0;
+    }
+    gui_suspend(1);
+    int t = elf_run("wm.qe");
+    if (t < 0) {
+        gui_suspend(0);
+        return 0;
+    }
+    int fd = kfile_give_pipe_at(event_pipe(), 0, t, 5);
+    g_wm_tid = t;
+    event_arm(1);
+    char b[64];
+    int n = append(b, 0, "wm: task ");
+    n = append_num(b, n, (uint64_t)t);
+    n = append(b, n, " owns the screen, events on fd ");
+    n = append_num(b, n, (uint64_t)fd);
+    b[n] = 0;
+    gui_log(b);
+    return 1;
 }
 
 int gui_suspended(void) { return g_suspend; }
@@ -700,29 +726,8 @@ static void console_exec(void) {
             cmd_cat(arg);
         }
     } else if (word_eq(g_input, "wm")) {
-        if (screen_owner() >= 0) {
-            gui_log("wm: screen already owned by a ring3 process");
-        } else {
-            gui_suspend(1);
-            int t = elf_run("wm.qe");
-            if (t < 0) {
-                gui_suspend(0);
-                gui_log("wm: failed, kernel keeps the screen");
-            } else {
-                int fd = kfile_give_pipe_at(event_pipe(), 0, t, 5);
-                event_arm(1);
-                char eb[48];
-                int en = append(eb, 0, "wm: input events on fd ");
-                en = append_num(eb, en, (uint64_t)fd);
-                eb[en] = 0;
-                gui_log(eb);
-                char b[64];
-                int n = append(b, 0, "wm: kernel painting suspended, task ");
-                n = append_num(b, n, (uint64_t)t);
-                n = append(b, n, " owns 0x8000000");
-                b[n] = 0;
-                gui_log(b);
-            }
+        if (!wm_start()) {
+            gui_log("wm: cannot start, kernel keeps the screen");
         }
     } else if (word_eq(g_input, "run")) {
         if (!arg) {
@@ -883,13 +888,24 @@ void gui_spin_entry(void) {
 }
 
 void gui_task(void) {
+    /* 等文件服务起来（fsd.qe 是 sched 起后才拉起来的） */
+    for (int i = 0; i < 400 && !fs_ready(); i++) {
+        sched_sleep(10);
+    }
+    if (fs_ready() && qfs_find("wm.boot")) {
+        gui_log("[boot] wm.boot found: handing desktop, screen and input to wm.qe");
+        if (!wm_start()) {
+            gui_log("[boot] wm.qe did not start, staying in kernel desktop");
+        }
+    }
+
     uint64_t last_tick = timer_ticks();
     while (1) {
         if (g_suspend) {
-            int o = screen_owner();
-            int st = sched_state(o);
-            if (o < 0 || st == 0 || st == 4) {
-                screen_release(o);
+            int st = sched_state(g_wm_tid);
+            if (g_wm_tid < 0 || st == 0 || st == 4) {
+                screen_release(g_wm_tid);
+                g_wm_tid = -1;
                 event_arm(0);
                 gui_suspend(0);
                 gui_log("wm: ring3 window manager gone, kernel painting back");

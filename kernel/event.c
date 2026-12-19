@@ -45,6 +45,6 @@ static void ev_put(int type, int a, int b, int c) {
     pipe_write(g_ev, rec, (uint32_t)sizeof(rec));
 }
 
-void event_key(int ch) { ev_put(EV_TYPE_KEY, ch, 0, 0); }
+void event_key(int ch) { ev_put(1, ch, 0, 0); }
 
 void event_mouse(int x, int y, int btn) { ev_put(EV_TYPE_MOUSE, x, y, btn); }
