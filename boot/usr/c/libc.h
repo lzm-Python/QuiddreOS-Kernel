@@ -7,6 +7,7 @@ typedef signed char int8_t;
 typedef short int16_t;
 
 long sys_write(int fd, const void *buf, size_t len);
+long sys_exit(int code);
 long sys_read(int fd, void *buf, size_t len);
 long sys_open(const char *path, int flags);
 long sys_close(int fd);
@@ -38,6 +39,14 @@ long sys_pci(char *buf, int max);
 long sys_cap_admin(void *out);
 long sys_cap_check(long v);
 long sys_brk(void *addr);
+long sys_klog(char *buf, int max);
+void *sys_mmap(unsigned long len, int prot);
+long sys_munmap(void *addr, unsigned long len);
+int sys_getuid(void);
+int sys_setuid(int uid);
+int sys_thread(void (*entry)(void *), void *stack_top, void *arg);
+int sys_kill(int tid, int sig);
+unsigned long sys_clock(void);
 
 int printf(const char *fmt, ...);
 int puts(const char *s);

@@ -9,9 +9,9 @@
  * 一段连续扇区，边写边扩会反复搬家，攒齐再落最简单也最不容易半截文件。
  */
 
-#define MAX_FD   8
+#define MAX_FD   16 /* b19：句柄上限 8 -> 16 */
 #define FD_BASE  3
-#define FD_TASKS 12 /* 与 sched.c 的 MAX_TASKS 对齐 */
+#define FD_TASKS SCHED_TASKS /* 跟 MAX_TASKS 一起走，别写死 */
 #define PASS_SLOTS 8
 
 enum { FK_FILE = 0, FK_PIPE_R = 1, FK_PIPE_W = 2 };

@@ -671,6 +671,60 @@ static void run_line(void) {
     } else if (same(line, "mkfs")) {
         int rc = fs_call2(FS_OP_MKFS, 0, 0, 0, g_admin, 0, 0, 0);
         push_out(rc == 0 ? "QFS FORMATTED" : (rc == -13 ? "MKFS: NOT ALLOWED" : "MKFS: FAILED"));
+    } else if (same(line, "dmesg")) {
+        char *lg = (char *)malloc(4096);
+        if (!lg) {
+            push_out("DMESG: NO MEMORY");
+        } else {
+            memset(lg, 0, 4096); /* 先把页碰热，内核只做纯拷贝 */
+            long n = sys_klog(lg, 4096);
+            if (n <= 0) {
+                push_out("DMESG: EMPTY");
+            } else {
+                int st = 0, lines = 0;
+                for (long i = 0; i < n && lines < 120; i++) {
+                    if (lg[i] == '\n' || i == n - 1) {
+                        int e2 = (int)(lg[i] == '\n' ? i : i + 1);
+                        char save = lg[e2];
+                        lg[e2] = 0;
+                        push_out(lg + st);
+                        lg[e2] = save;
+                        st = e2 + 1;
+                        lines++;
+                    }
+                }
+            }
+            free(lg);
+        }
+    } else if (same(line, "mmap")) {
+        unsigned char *p = (unsigned char *)sys_mmap(3 * 4096, 3);
+        if (!p) {
+            push_out("MMAP: FAILED");
+        } else {
+            char b[96];
+            int k = 0;
+            const char *h1 = "MMAP AT ";
+            while (*h1) { b[k++] = *h1++; }
+            unsigned long v = (unsigned long)p;
+            for (int s = 60; s >= 0; s -= 4) {
+                int d = (int)((v >> s) & 0xF);
+                b[k++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+            }
+            b[k] = 0;
+            push_out(b);
+            p[0] = 0xAA;
+            p[4096] = 0xBB;
+            p[8192] = 0xCC;
+            push_out(p[0] == 0xAA && p[4096] == 0xBB && p[8192] == 0xCC ? "MMAP RW OK" : "MMAP RW BAD");
+            long freed = sys_munmap(p, 3 * 4096);
+            char b2[64];
+            int j = 0;
+            const char *h2 = "MUNMAP PAGES ";
+            while (*h2) { b2[j++] = *h2++; }
+            b2[j++] = (char)('0' + (freed % 10));
+            b2[j] = 0;
+            push_out(b2);
+        }
     } else if (same(line, "clear")) {
         clear_out();
     } else if (same(line, "quit") || same(line, "exit")) {

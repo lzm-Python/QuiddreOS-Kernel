@@ -22,3 +22,4 @@ void timer_init(void) {
 uint64_t timer_ticks(void) {
     return g_ticks;
 }
+

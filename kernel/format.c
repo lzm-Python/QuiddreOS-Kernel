@@ -1,7 +1,30 @@
 #include "k.h"
 
+/* b19：dmesg 环形日志。串口照旧，另外留最近 LOG_BYTES 字节给 ring3 读。 */
+#define LOG_BYTES 8192
+static char g_log[LOG_BYTES];
+static uint32_t g_log_head;  /* 下一个写入位置 */
+static uint32_t g_log_used;
+
 void kputc(char c) {
-    serial_putc(c); /* 内核唯一的输出口：串口。屏幕归 ring3 */
+    serial_putc(c);
+    g_log[g_log_head] = c;
+    g_log_head = (g_log_head + 1) % LOG_BYTES;
+    if (g_log_used < LOG_BYTES) {
+        g_log_used++;
+    }
+}
+
+uint32_t klog_read(char *buf, uint32_t max) {
+    uint32_t n = g_log_used < max ? g_log_used : max;
+    uint32_t start = (g_log_head + LOG_BYTES - g_log_used) % LOG_BYTES;
+    if (n < g_log_used) { /* 只要最新的 n 字节 */
+        start = (start + (g_log_used - n)) % LOG_BYTES;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        buf[i] = g_log[(start + i) % LOG_BYTES];
+    }
+    return n;
 }
 
 void kputs(const char *s) {

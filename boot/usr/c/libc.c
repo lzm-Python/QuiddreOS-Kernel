@@ -33,6 +33,8 @@ static inline long sc4(long n, long a, long b, long c, long d) {
 }
 
 long sys_write(int fd, const void *buf, size_t len) { return sc6(1, fd, (long)buf, (long)len); }
+long sys_exit(int code) { return sc6(2, code, 0, 0); }
+
 long sys_read(int fd, void *buf, size_t len) { return sc6(0, fd, (long)buf, (long)len); }
 long sys_open(const char *path, int flags) { return sc6(3, (long)path, flags, 0); }
 long sys_close(int fd) { return sc6(4, fd, 0, 0); }
@@ -63,6 +65,21 @@ long sys_pci(char *buf, int max) { return sc6(30, (long)buf, max, 0); }
 long sys_cap_admin(void *out) { return sc6(31, (long)out, 0, 0); }
 long sys_cap_check(long v) { return sc6(32, v, 0, 0); }
 long sys_brk(void *addr) { return sc6(33, (long)addr, 0, 0); }
+
+long sys_klog(char *buf, int max) { return sc6(35, (long)buf, (long)max, 0); }
+void *sys_mmap(unsigned long len, int prot) {
+    long r = sc6(36, (long)len, (long)prot, 0);
+    return r < 0 ? 0 : (void *)r;
+}
+long sys_munmap(void *addr, unsigned long len) { return sc6(37, (long)addr, (long)len, 0); }
+
+int sys_getuid(void) { return (int)sc6(38, 0, 0, 0); }
+int sys_setuid(int uid) { return (int)sc6(39, (long)uid, 0, 0); }
+int sys_thread(void (*entry)(void *), void *stack_top, void *arg) {
+    return (int)sc6(40, (long)entry, (long)stack_top, (long)arg);
+}
+int sys_kill(int tid, int sig) { return (int)sc6(41, (long)tid, (long)sig, 0); }
+unsigned long sys_clock(void) { return (unsigned long)sc6(42, 0, 0, 0); }
 
 long sys_fs_key(void) {
     unsigned int v = 0;

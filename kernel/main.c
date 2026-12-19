@@ -66,6 +66,7 @@ void kmain_main(void) {
     heap_init();
     kprintf("[boot] heap at %p, %lu KiB\n",
             (void *)VMM_HEAP_BASE, (unsigned long)(heap_mapped() / 1024));
+    apic_init(); /* 拿不到 MADT 就自己退回 8259 */
     timer_init();
     stackguard_init();
     cap_init();

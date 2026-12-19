@@ -35,6 +35,8 @@ struct task {
     int timed;     /* 这次阻塞带超时（futex 这类），到点自己变可运行 */
     int timed_out; /* 上一轮阻塞是被超时放出来的，不是被人叫醒的 */
     char args[64]; /* spawn_image 传进来的一行参数 */
+    int uid;         /* b19：0 = 系统身份，1000 = 普通用户 */
+    int shared_space;/* b19：线程，地址空间是别人的，退出不许销毁 */
 };
 
 static struct task g_tasks[MAX_TASKS];
@@ -152,6 +154,92 @@ int sched_set_cr3(int i, uint64_t cr3) {
     return 0;
 }
 
+int sched_uid(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    return g_tasks[i].uid;
+}
+
+int sched_set_uid(int i, int uid) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return -1;
+    }
+    g_tasks[i].uid = uid;
+    return 0;
+}
+
+int sched_shared_space(int i) {
+    if (i < 0 || i >= MAX_TASKS) {
+        return 0;
+    }
+    return g_tasks[i].shared_space;
+}
+
+/* 线程：共享父任务的 cr3，只换代码入口和栈 */
+int sched_spawn_thread(const char *name, uint64_t entry, uint64_t stack, uint64_t arg) {
+    int me = g_current;
+    if (me < 0) {
+        return -1;
+    }
+    int slot = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (g_tasks[i].state == T_FREE) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        return -1;
+    }
+    struct task *t = &g_tasks[slot];
+    t->state = T_RUNNABLE;
+    t->user = 1;
+    t->cr3 = g_tasks[me].cr3;
+    t->entry = (void (*)(void))entry;
+    t->kstack_top = (uint64_t)g_stacks[slot] + KSTACK_SIZE;
+    t->wake = 0;
+    t->chan = 0;
+    t->parent = g_tasks[me].parent; /* 线程算父进程的子任务，便于统一收尸 */
+    t->exit_code = 0;
+    t->prio = g_tasks[me].prio;
+    t->uid = g_tasks[me].uid;
+    t->shared_space = 1;
+    t->args[0] = 0;
+    t->futex_state = 0;
+    t->timed = 0;
+    t->timed_out = 0;
+    int k2 = 0;
+    while (name[k2] && k2 < 15) {
+        t->name[k2] = name[k2];
+        k2++;
+    }
+    t->name[k2] = 0;
+    task_prime(t);
+    struct regs *r = (struct regs *)(t->rsp);
+    r->rsp = stack;
+    r->rdi = arg;
+    return slot;
+}
+
+/* 信号第一版：只处理终止型（SIGKILL=9 / SIGTERM=15），直接判死并叫醒父进程 */
+int sched_force_exit(int i, int code) {
+    if (i < 0 || i >= MAX_TASKS || i == g_current) {
+        return -1;
+    }
+    struct task *t = &g_tasks[i];
+    if (t->state == T_FREE || t->state == T_DEAD) {
+        return -1;
+    }
+    t->exit_code = code;
+    t->state = T_DEAD;
+    t->chan = 0;
+    if (t->parent >= 0) {
+        sched_wake(0x43484C440000ull + (uint64_t)t->parent);
+    }
+    return 0;
+}
+
 uint64_t sched_cr3(int i) {
     if (i < 0 || i >= MAX_TASKS) {
         return 0;
@@ -191,6 +279,8 @@ int sched_spawn_user(const char *name, uint64_t user_entry, uint64_t user_stack)
         t->parent = (g_current >= 0) ? g_current : -1;
         t->exit_code = 0;
         t->prio = 1;
+        t->uid = (g_current >= 0) ? g_tasks[g_current].uid : 0;
+        t->shared_space = 0;
         t->args[0] = 0;
         int k = 0;
         while (name[k] && k < 15) {

@@ -19,6 +19,7 @@ struct blk {
     struct blk *prev;
 };
 
+static spin_t g_heap_lock = SPIN_INIT;
 static struct blk *g_head;
 static uint64_t g_end;      /* 已映射到的下一个地址 */
 static uint64_t g_mapped;   /* 已映射字节数 */
@@ -64,7 +65,7 @@ static void heap_grow(void) {
     g_blocks = 0;
 }
 
-void *kmalloc(size_t size) {
+static void *kmalloc_locked(size_t size) {
     if (size == 0) {
         return 0;
     }
@@ -100,6 +101,13 @@ void *kmalloc(size_t size) {
             return 0;
         }
     }
+}
+
+void *kmalloc(size_t size) {
+    uint64_t fl = spin_lock_irq(&g_heap_lock);
+    void *r = kmalloc_locked(size);
+    spin_unlock_irq(&g_heap_lock, fl);
+    return r;
 }
 
 void *kcalloc(size_t n, size_t size) {

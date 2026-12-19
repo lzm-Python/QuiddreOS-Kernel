@@ -727,6 +727,158 @@ void syscall_dispatch(struct regs *r) {
         r->rax = 0;
         return;
     }
+    case 35: { /* klog(buf, max)：读内核环形日志尾部，给界面看 dmesg */
+        uint32_t max = (uint32_t)r->rsi;
+        if (max == 0 || max > 8192) {
+            max = 8192;
+        }
+        uint64_t pml4 = sched_cr3(sched_current());
+        if (!pml4) {
+            r->rax = (uint64_t)-11;
+            return;
+        }
+        char *tmp = (char *)kmalloc(max);
+        if (!tmp) {
+            r->rax = (uint64_t)-12;
+            return;
+        }
+        uint32_t got = klog_read(tmp, max);
+        int err = vmm_copy_to_user(pml4, r->rdi, tmp, got);
+        kfree(tmp);
+        r->rax = err < 0 ? (uint64_t)-14 : got;
+        return;
+    }
+    case 36: { /* mmap(len, prot)：匿名映射，prot bit0 读 bit1 写 bit2 执行；立即补页 */
+        uint64_t len = (r->rdi + 0xFFF) & ~0xFFFull;
+        uint64_t prot = r->rsi;
+        if (len == 0 || len > (USER_MMAP_END - USER_MMAP_BASE)) {
+            r->rax = (uint64_t)-12;
+            return;
+        }
+        int me = sched_current();
+        uint64_t pml4 = sched_cr3(me);
+        if (!pml4) {
+            r->rax = (uint64_t)-11;
+            return;
+        }
+        uint64_t pages = len >> 12;
+        uint64_t at_va = 0;
+        for (uint64_t va = USER_MMAP_BASE; va + len <= USER_MMAP_END; va += 4096ull) {
+            int ok = 1;
+            for (uint64_t i = 0; i < pages; i++) {
+                if (vmm_user_phys_at(pml4, va + (i << 12)) != 0) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                at_va = va;
+                break;
+            }
+        }
+        if (!at_va) {
+            r->rax = (uint64_t)-12;
+            return;
+        }
+        uint64_t flags = VMM_UP_NX;
+        if (prot & 2) {
+            flags |= VMM_UP_RW;
+        }
+        if (prot & 4) {
+            flags &= ~(uint64_t)VMM_UP_NX;
+            flags |= VMM_UP_X;
+        }
+        for (uint64_t i = 0; i < pages; i++) {
+            uint64_t phys = pmm_alloc_page();
+            if (!phys) {
+                r->rax = (uint64_t)-12;
+                return;
+            }
+            uint8_t *z = (uint8_t *)(phys + hhdm_offset());
+            for (int j = 0; j < 4096; j++) {
+                z[j] = 0;
+            }
+            vmm_map_user_flags(pml4, at_va + (i << 12), phys, flags);
+        }
+        r->rax = at_va;
+        return;
+    }
+    case 37: { /* munmap(addr, len)：归还匿名页 */
+        uint64_t va = r->rdi & ~0xFFFull;
+        uint64_t len = (r->rsi + 0xFFF) & ~0xFFFull;
+        if (va < USER_MMAP_BASE || va + len > USER_MMAP_END) {
+            r->rax = (uint64_t)-22;
+            return;
+        }
+        uint64_t pml4 = sched_cr3(sched_current());
+        uint64_t freed = 0;
+        for (uint64_t i = 0; i < (len >> 12); i++) {
+            uint64_t phys = vmm_unmap_in(pml4, va + (i << 12));
+            if (phys) {
+                pmm_free_page(phys);
+                freed++;
+            }
+        }
+        r->rax = freed;
+        return;
+    }
+    case 38: { /* getuid()：0 = 系统身份，1000 = 普通用户 */
+        r->rax = (uint64_t)(int64_t)sched_uid(sched_current());
+        return;
+    }
+    case 39: { /* setuid(uid)：只有 uid 0 能改，普通人只能降不能升 */
+        int me = sched_current();
+        int cur = sched_uid(me);
+        int want = (int)r->rdi;
+        if (want < 0) {
+            r->rax = (uint64_t)-22;
+            return;
+        }
+        if (cur != 0 && want != cur) {
+            r->rax = (uint64_t)-1; /* EPERM */
+            return;
+        }
+        sched_set_uid(me, want);
+        r->rax = 0;
+        return;
+    }
+    case 40: { /* thread(entry, stack, arg)：共享地址空间的线程 */
+        uint64_t entry = r->rdi;
+        uint64_t stack = r->rsi;
+        uint64_t arg = r->rdx;
+        if (!entry || !stack) {
+            r->rax = (uint64_t)-22;
+            return;
+        }
+        int t = sched_spawn_thread("thread", entry, stack, arg);
+        r->rax = t < 0 ? (uint64_t)-11 : (uint64_t)t;
+        return;
+    }
+    case 41: { /* kill(tid, sig)：终止型信号，9/15 生效，其余记下但不递送 */
+        int tid = (int)r->rdi;
+        int sig = (int)r->rsi;
+        int me = sched_current();
+        if (tid < 0 || tid >= SCHED_TASKS) {
+            r->rax = (uint64_t)-3;
+            return;
+        }
+        if (sched_uid(me) != 0 && sched_uid(me) != sched_uid(tid)) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        if (sig != 9 && sig != 15) {
+            r->rax = 0; /* 收下，不终止 */
+            return;
+        }
+        r->rax = sched_force_exit(tid, 128 + sig) < 0 ? (uint64_t)-3 : 0;
+        return;
+    }
+    case 42: { /* clock()：TSC，纳秒级，上层自己算差值 */
+        uint32_t lo, hi;
+        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+        r->rax = ((uint64_t)hi << 32) | lo;
+        return;
+    }
     case 33: { /* brk(addr)：堆顶，按需分页，返回可用上限 */
         uint64_t want = r->rdi;
         if (want == 0 || want > USER_HEAP_END) {

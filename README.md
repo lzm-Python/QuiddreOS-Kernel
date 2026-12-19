@@ -228,6 +228,12 @@ Linux 兼容走源码级优先、二进制兼容后置（syscall 翻译层 + ELF
 - wm 终端新增 `time` / `pci` / `power off` / `power reboot`。
 - 修：W^X 把 `.data` 锁成只读导致 wm 启动即 `#PF`（重切用户链接脚本成两个 PT_LOAD）；授权字 32 位对 16 位比较永远不等；`pci.c` 的 `"\n"` 字面量；清壳时误删 `fs_call`。
 
+## 第十九批：把缺口清账
+
+APIC/IOAPIC 接管中断（8259 退回备用）、内核堆自旋锁、dmesg 环形日志与 `klog` 系统调用（35）、匿名 `mmap`/`munmap`（36/37）、共享地址空间线程（40）、`getuid`/`setuid`（38/39）、终止型信号 `kill`（41）、`clock()` 读 TSC（42）、资源上限整轮上调（文件 512、句柄 16、管道 32×8 KiB、任务 32 槽），并修掉 `FD_TASKS` 写死 12 导致的越界。
+
+明确不做的：SMP 启动 AP、ATA DMA、USB、网卡、KASLR、VFS 目录树 —— 原因写在 `docs/QK-0.2-第十九批.md` 第十节，不是漏掉的。
+
 ## 第十八批：把上一批的口子缝上
 
 - `futex` 超时接通：任务加 `futex_state`，`sched_block_timed_from` 带超时；**返回必须走 `rip -= 2` 重试**，否则阻塞回来的 `rax` 是调用号（实测拿到 26）。

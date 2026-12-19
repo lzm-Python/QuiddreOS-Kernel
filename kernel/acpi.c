@@ -108,3 +108,76 @@ int acpi_power(int poweroff) {
     outb(0xCF9, 0x06);
     return -1;
 }
+
+/* ---------- 第十八批：MADT（APIC 表） ---------- */
+
+int acpi_madt(struct acpi_madt *out) {
+    for (int i = 0; i < 16; i++) {
+        out->irq_gsi[i] = i;
+    }
+    out->lapic = 0;
+    out->ioapic = 0;
+    out->gsi_base = 0;
+    out->have_ioapic = 0;
+
+    uint64_t rsdp = find_rsdp();
+    if (!rsdp) {
+        return -1;
+    }
+    uint8_t *r = (uint8_t *)(uintptr_t)rsdp;
+    int rev = r[15];
+    uint64_t rsdt = (rev >= 2) ? *(uint64_t *)(r + 24) : (uint64_t)(*(uint32_t *)(r + 16));
+    if (!rsdt) {
+        return -1;
+    }
+    uint8_t *t = (uint8_t *)(rsdt + hhdm_offset());
+    uint32_t len = *(uint32_t *)(t + 4);
+    if (len < 36 || len > 0x10000) {
+        return -1;
+    }
+    uint64_t madt = 0;
+    for (uint32_t off = 36; off + 4 <= len; off += 4) {
+        uint64_t ent = (rev >= 2) ? *(uint64_t *)(t + off) : (uint64_t)(*(uint32_t *)(t + off));
+        if (!ent) {
+            continue;
+        }
+        uint8_t *d = (uint8_t *)(ent + hhdm_offset());
+        if (sig_eq((char *)d, "APIC", 4)) {
+            madt = ent;
+            break;
+        }
+    }
+    if (!madt) {
+        return -1;
+    }
+    uint8_t *m = (uint8_t *)(madt + hhdm_offset());
+    uint32_t mlen = *(uint32_t *)(m + 4);
+    if (mlen < 44 || mlen > 0x10000) {
+        return -1;
+    }
+    out->lapic = (uint64_t)(*(uint32_t *)(m + 36));
+
+    /* 44 字节头之后是变长记录：type(1) len(1) ... */
+    for (uint32_t off = 44; off + 2 <= mlen;) {
+        uint8_t type = m[off];
+        uint8_t rlen = m[off + 1];
+        if (rlen < 2 || off + rlen > mlen) {
+            break;
+        }
+        if (type == 1 && rlen >= 12) { /* IOAPIC */
+            if (!out->have_ioapic) {
+                out->ioapic = (uint64_t)(*(uint32_t *)(m + off + 4));
+                out->gsi_base = *(uint32_t *)(m + off + 8);
+                out->have_ioapic = 1;
+            }
+        } else if (type == 2 && rlen >= 10) { /* 中断源覆盖：ISA IRQ -> GSI */
+            uint8_t src = m[off + 3];
+            uint32_t gsi = *(uint32_t *)(m + off + 4);
+            if (src < 16) {
+                out->irq_gsi[src] = (int)gsi;
+            }
+        }
+        off += rlen;
+    }
+    return 0;
+}

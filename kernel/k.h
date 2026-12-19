@@ -46,6 +46,10 @@ int sched_futex_state(int tid, int set);
 void sched_sleep_from(struct regs *r, uint64_t ms);
 int sched_wake(uint64_t chan);
 int sched_wake_all(void);
+int sched_uid(int i);
+int sched_set_uid(int i, int uid);
+int sched_spawn_thread(const char *name, uint64_t entry, uint64_t stack, uint64_t arg);
+int sched_force_exit(int i, int code);
 int sched_blocked(int i);
 void sched_yield(void);
 void sched_sleep(uint64_t ms);
@@ -71,6 +75,7 @@ extern void switch_to(uint64_t rsp) __attribute__((noreturn));
 /* format.c */
 void kputc(char c);
 void kputs(const char *s);
+uint32_t klog_read(char *buf, uint32_t max);
 void kprintf(const char *fmt, ...);
 void kvprintf(const char *fmt, va_list ap);
 
@@ -115,9 +120,65 @@ void vmm_map_user_at(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
 #define VMM_UP_RW (1ull << 0)
 #define VMM_UP_X  (1ull << 1)
 #define VMM_UP_NX (1ull << 2)
+/* ---------- 第十八批：内核自旋锁（单核先上关中断版，多核时换成真自旋） ---------- */
+typedef struct {
+    volatile int locked;
+} spin_t;
+
+#define SPIN_INIT { 0 }
+
+static inline uint64_t irq_save(void) {
+    uint64_t f;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) : : "memory");
+    return f;
+}
+
+static inline void irq_restore(uint64_t f) {
+    if (f & (1ull << 9)) {
+        __asm__ volatile("sti" : : : "memory");
+    }
+}
+
+static inline void spin_lock(spin_t *s) {
+    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&s->locked, __ATOMIC_RELAXED)) {
+            __asm__ volatile("pause");
+        }
+    }
+}
+
+static inline void spin_unlock(spin_t *s) {
+    __atomic_clear(&s->locked, __ATOMIC_RELEASE);
+}
+
+static inline uint64_t spin_lock_irq(spin_t *s) {
+    uint64_t f = irq_save();
+    spin_lock(s);
+    return f;
+}
+
+static inline void spin_unlock_irq(spin_t *s, uint64_t f) {
+    spin_unlock(s);
+    irq_restore(f);
+}
+
 /* SMAP 开窗：只有内核真的要碰用户虚拟地址时才用；本内核默认走 hhdm，不碰 */
 #define stac() __asm__ volatile("stac" ::: "memory")
 #define clac() __asm__ volatile("clac" ::: "memory")
+
+int apic_init(void);
+int apic_on(void);
+void apic_eoi(void);
+int apic_route_irq(int irq);
+struct acpi_madt {
+    uint64_t lapic;
+    uint64_t ioapic;
+    uint32_t gsi_base;
+    int irq_gsi[16];
+    int have_ioapic;
+};
+int acpi_madt(struct acpi_madt *out);
+uint64_t vmm_map_mmio(uint64_t phys, uint64_t len);
 
 void vmm_map_user_flags(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
 void vmm_map_user_shared(uint64_t pml4_phys, uint64_t virt, uint64_t phys);
@@ -134,6 +195,7 @@ uint64_t vmm_klen(void);
 int vmm_mapped(uint64_t virt);
 void vmm_map_user(uint64_t virt, uint64_t phys);
 void vmm_unmap_user(uint64_t virt);
+uint64_t vmm_unmap_in(uint64_t pml4_phys, uint64_t virt);
 uint64_t vmm_user_phys(uint64_t virt);
 
 /* isr.asm stack */
@@ -150,9 +212,9 @@ extern void proc_enter(uint64_t rip, uint64_t rsp, uint64_t rflags); /* 会回�
 extern void proc_leave(void);
 
 /* ata.c - primary master, LBA28, read only */
-#define SCHED_TASKS 20 /* b17：服务 + 程序一起跑，12 个槽位不够用 */
+#define SCHED_TASKS 32 /* b19：服务 + 程序 + 线程，20 个槽位也紧了 */
 
-#define FS_MAX_FILES 128
+#define FS_MAX_FILES 512
 
 /* screen.c：整块屏幕交给 ring3 */
 long screen_map(int tid, uint64_t info_uva);
@@ -295,6 +357,8 @@ void panic_regs(const char *why, struct regs *r) __attribute__((noreturn));
 #define USER_ELF_STACK_TOP  0x2000000ull
 #define USER_STACK_BAND     0x10000ull
 #define KBD_CHAN            0x4B4244ull /* "KBD"，键盘等待通道 */
+#define USER_MMAP_BASE      0x4000000ull /* b19：匿名映射区，向上长 */
+#define USER_MMAP_END       0x8000000ull
 #define USER_HEAP_BASE      0x3000000ull
 #define USER_HEAP_END       0x3100000ull /* b17：堆放到 1 MiB，缺页按需补 */
 

@@ -21,6 +21,7 @@ extern char __kernel_end[];
 #define PTE_U     (1ull << 2)
 #define PTE_PS    (1ull << 7)
 #define PTE_OWN   (1ull << 9)   /* 软件位：这一页是内核替用户分配的，退出时要还 */
+#define PTE_PCD   (1ull << 4)   /* 关缓存：MMIO 寄存器 */
 #define PTE_NX    (1ull << 63)  /* 第十七批：W^X，开了 EFER.NXE 之后才有效 */
 #define PTE_ADDR  0x000ffffffffff000ull
 
@@ -165,6 +166,29 @@ void vmm_init(void) {
     write_cr3(g_pml4_phys);
 }
 
+/* 第十八批：把一段 MMIO（LAPIC / IOAPIC / 以后可能还有别的）映射到内核固定区。
+ * 4 KiB 一页，supervisor RW、不可执行，缓存关掉（PCD）——这些寄存器不能乱缓存。 */
+#define VMM_MMIO_BASE 0xffffb00000000000ull
+#define VMM_MMIO_SLOT 0x10000ull /* 每段 MMIO 占 64 KiB 槽，互不重叠 */
+
+static uint64_t g_mmio_slot;
+
+uint64_t vmm_map_mmio(uint64_t phys, uint64_t len) {
+    if (!g_pml4_phys || len == 0 || len > 0x100000) {
+        return 0;
+    }
+    uint64_t va_base = VMM_MMIO_BASE + g_mmio_slot * VMM_MMIO_SLOT;
+    g_mmio_slot++;
+    uint64_t start = phys & ~0xFFFull;
+    uint64_t off_in_page = phys - start;
+    uint64_t end = (phys + len + 0xFFF) & ~0xFFFull;
+    uint64_t va = va_base;
+    for (uint64_t a = start; a < end; a += PAGE, va += PAGE) {
+        map_page(at(g_pml4_phys), va, a, PTE_W | PTE_NX | PTE_PCD);
+    }
+    return va_base + off_in_page;
+}
+
 uint64_t vmm_pml4(void)   { return g_pml4_phys; }
 uint64_t vmm_tables(void) { return g_tables; }
 uint64_t vmm_limit(void)  { return g_limit; }
@@ -180,6 +204,30 @@ void vmm_map_user(uint64_t virt, uint64_t phys) {
     uint64_t *pt   = at(next_level_user(&pd[(virt >> 21) & 511]));
     pt[(virt >> 12) & 511] = (phys & PTE_ADDR) | PTE_P | PTE_W | PTE_U;
     invalidate_page(virt);
+}
+
+uint64_t vmm_unmap_in(uint64_t pml4_phys, uint64_t virt) {
+    uint64_t *pml4 = at(pml4_phys);
+    uint64_t e = pml4[(virt >> 39) & 511];
+    if ((e & PTE_P) == 0) {
+        return 0;
+    }
+    uint64_t *pdpt = at(e & PTE_ADDR);
+    e = pdpt[(virt >> 30) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return 0;
+    }
+    uint64_t *pd = at(e & PTE_ADDR);
+    e = pd[(virt >> 21) & 511];
+    if ((e & PTE_P) == 0 || (e & PTE_PS)) {
+        return 0;
+    }
+    uint64_t *pt = at(e & PTE_ADDR);
+    uint64_t idx = (virt >> 12) & 511;
+    uint64_t phys = pt[idx] & PTE_ADDR;
+    pt[idx] = 0;
+    invalidate_page(virt);
+    return phys;
 }
 
 void vmm_unmap_user(uint64_t virt) {
@@ -271,6 +319,7 @@ uint64_t vmm_new_space(void) {
     uint64_t *kp = at(g_pml4_phys);
     np[(g_hhdm >> 39) & 511] = kp[(g_hhdm >> 39) & 511];
     np[(VMM_HEAP_BASE >> 39) & 511] = kp[(VMM_HEAP_BASE >> 39) & 511];
+    np[(VMM_MMIO_BASE >> 39) & 511] = kp[(VMM_MMIO_BASE >> 39) & 511]; /* LAPIC/IOAPIC 在中断里也要看得见 */
     np[511] = kp[511];
     return phys;
 }
@@ -371,6 +420,28 @@ uint64_t vmm_user_phys_at(uint64_t pml4_phys, uint64_t virt) {
         return 0;
     }
     return (e & PTE_ADDR) | (virt & 0xFFF);
+}
+
+/* b19：往用户区拷时，堆段还没碰过的页按需补上，别让 copy_to_user 半路失败 */
+static uint64_t ensure_user_page(uint64_t pml4, uint64_t va) {
+    uint64_t page = va & ~0xFFFull;
+    uint64_t pa = vmm_user_phys_at(pml4, page);
+    if (pa) {
+        return pa;
+    }
+    if (page < USER_HEAP_BASE || page >= USER_HEAP_END) {
+        return 0;
+    }
+    uint64_t phys = pmm_alloc_page();
+    if (!phys) {
+        return 0;
+    }
+    uint8_t *z = (uint8_t *)(phys + g_hhdm);
+    for (int i = 0; i < 4096; i++) {
+        z[i] = 0;
+    }
+    vmm_map_user_flags(pml4, page, phys, VMM_UP_RW | VMM_UP_NX);
+    return phys;
 }
 
 /* 把一段用户内存当成内核可读的指针：一次一页，够 syscall 拷参数用 */

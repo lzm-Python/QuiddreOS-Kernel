@@ -95,6 +95,10 @@ void irq_register(int irq, void (*fn)(struct regs *)) {
         return;
     }
     g_hooks[irq] = fn;
+    if (apic_on()) {
+        apic_route_irq(irq); /* IOAPIC 模式：不碰 8259 的屏蔽字 */
+        return;
+    }
     if (irq < 8) {
         outb(0x21, inb(0x21) & (uint8_t)~(1 << irq));
     } else {
@@ -177,10 +181,14 @@ void isr_dispatch(struct regs *r) {
     if (vec >= 32 && vec < 48) {
         int irq = (int)(vec - 32);
         /* EOI 必须在钩子之前发：调度器可能在里面换栈离开，永远不回来 */
-        if (irq >= 8) {
-            outb(0xA0, 0x20);
+        if (apic_on()) {
+            apic_eoi();
+        } else {
+            if (irq >= 8) {
+                outb(0xA0, 0x20);
+            }
+            outb(0x20, 0x20);
         }
-        outb(0x20, 0x20);
         if (g_hooks[irq]) {
             g_hooks[irq](r);
         }
